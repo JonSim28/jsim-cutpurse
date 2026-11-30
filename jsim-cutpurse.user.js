@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.9.10
+// @version      1.9.11
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.9.10';   // keep in step with @version above
+const SCRIPT_VERSION = '1.9.11';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -206,7 +206,7 @@ const BRAND_SPECKLE = (() => {
 let KC_AUDIO = null;
 function kcPrime() { try { KC_AUDIO = KC_AUDIO || new (window.AudioContext || window.webkitAudioContext)(); if (KC_AUDIO.state === 'suspended') KC_AUDIO.resume(); } catch {} }
 try { document.addEventListener('pointerdown', kcPrime, true); document.addEventListener('click', kcPrime, true); } catch {}
-function kaching() {
+function kaching(single) {   // single = one ring (used for the 30-second warning)
   const a = KC_AUDIO; if (!a) return;
   try {
     const bell = (t, f, vol, len) => [[1, 1], [2.76, 0.35], [5.4, 0.15]].forEach(([m, g]) => {
@@ -224,7 +224,7 @@ function kaching() {
     };
     const ring = t => { noise(t, 0.06, 900, 0.5, 0.8); noise(t + 0.05, 0.04, 2500, 0.25, 2); bell(t + 0.09, 2093, 0.18, 0.5); bell(t + 0.2, 2637, 0.16, 0.9); };
     const t0 = a.currentTime + 0.02;
-    ring(t0); ring(t0 + 0.38);
+    ring(t0); if (!single) ring(t0 + 0.38);
   } catch {}
 }
 
@@ -631,7 +631,7 @@ const HOSP_ADJ = { Mexican: 'Mexico', Caymanian: 'Cayman Islands', Canadian: 'Ca
 const placeOfHospLabel = label => { const m = String(label || '').match(/^(.+?) Hospital$/); return m && HOSP_ADJ[m[1]] ? HOSP_ADJ[m[1]] : ''; };
 // Clears both hospital lists (Torn's and abroad), which also stops the out-alert watch
 function clearHospLists() { ['ths_state', 'ths_state_ab', 'cp_hw_seen', 'cp_hw_out'].forEach(lsDel); }
-const hwCfg = () => { let c = {}; try { c = JSON.parse(lsGet('cp_hw')) || {}; } catch {} return { on: c.on !== false, rate: Math.min(90, Math.max(10, +c.rate || 60)) }; };
+const hwCfg = () => { let c = {}; try { c = JSON.parse(lsGet('cp_hw')) || {}; } catch {} return { on: c.on !== false, rate: Math.min(90, Math.max(10, +c.rate || 60)), soon: c.soon !== false }; };
 guard('HospWatch', function () {
   // Same id for this tab across page changes, so the watch carries straight on when you move between pages
   const TAB = (() => { try { let t = sessionStorage.getItem('cp_hw_tab'); if (!t) { t = Math.random().toString(36).slice(2); sessionStorage.setItem('cp_hw_tab', t); } return t; } catch { return Math.random().toString(36).slice(2); } })();
@@ -743,7 +743,7 @@ guard('HospWatch', function () {
     for (const p of list) {
       const left = p.until - now;
       if (!p.online) continue;
-      if (left > 0 && left <= 30000) fire(`soon-${p.id}-${Math.round(p.until / 60000)}`, () => toast(`\u{1F3E5} ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 8000));
+      if (left > 0 && left <= 30000) fire(`soon-${p.id}-${Math.round(p.until / 60000)}`, () => { toast(`\u{1F3E5} ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 8000); if (c.soon) { try { kaching(true); } catch {} } });
       if (left <= 0) outAlert(p, false);
     }
     const watch = list.filter(p => p.online && p.until - now > 5000).sort((a, b) => a.id - b.id);
@@ -787,7 +787,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.9.10';
+  const VERSION = '1.9.11';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2437,6 +2437,7 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl">Max FF</span><label class="ffmax"><input id="ths-ffmax" type="number" inputmode="decimal" step="0.1" min="0" placeholder="off" aria-label="Max FF"></label><span class="cp-hint">hide anyone above this</span></div>
       <div class="cp-row"><span class="cp-lbl">Ranked war</span><button id="ths-rw" type="button"></button></div>
       <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><label class="ffmax"><input id="ths-hwrate" type="number" inputmode="numeric" min="10" max="90" step="5" aria-label="Checks per minute"> /min</label><span class="cp-hint">checks Online/Idle self-hosp on any Torn page</span></div>
+      <div class="cp-row"><span class="cp-lbl">30s warning</span><button id="ths-hwsoon" type="button"></button><span class="cp-hint">sound 30 seconds before an online self-hosp is out</span></div>
       <div class="cp-row"><span class="cp-lbl"></span><button id="ths-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">Torn's and abroad; stops the watch</span></div>
       <div class="cp-row" id="ths-warrow"><span class="cp-lbl">War check</span><button id="ths-war" type="button"></button><span class="cp-hint">abroad only</span></div>
       <div class="cp-row"><span class="cp-lbl">Closed</span><button id="ths-closed" type="button"></button><span class="cp-hint">closed or no bazaar</span></div>
@@ -2476,10 +2477,11 @@ guard('Hospital', function () {
   };
   $('ths-reset').onclick = () => { const o = state.open, rw = state.hideRW; state = fresh(); state.open = o; state.hideRW = rw; save(); ingest(); };
   $('ths-war').onclick = () => { TS.set('cp_abwar', warCheckOn() ? '0' : '1', true); render(); if (warCheckOn()) { for (const id in baz) if (baz[id].facId && !wars[baz[id].facId]) baz[id].t = 0; queueBazaars(); } };
-  $('ths-hw').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: !c.on, rate: c.rate }); render(); };
+  $('ths-hw').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: !c.on, rate: c.rate, soon: c.soon }); render(); };
   $('ths-hwrate').value = hwCfg().rate;
+  $('ths-hwsoon').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: c.rate, soon: !c.soon }); render(); if (!c.soon) { try { kaching(true); } catch {} } };
   $('ths-hwclear').onclick = () => { const o = state.open, rw = state.hideRW, sc = state.showClosed; clearHospLists(); state = fresh(); state.open = o; state.hideRW = rw; state.showClosed = sc; if (abroadHosp) state.place = abroadHosp; save(); render(); $('ths-hwclear').textContent = 'Cleared'; setTimeout(() => { $('ths-hwclear').textContent = 'Clear hospital lists'; }, 2000); };
-  $('ths-hwrate').addEventListener('change', () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: Math.min(90, Math.max(10, +$('ths-hwrate').value || 60)) }); $('ths-hwrate').value = hwCfg().rate; render(); });
+  $('ths-hwrate').addEventListener('change', () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: Math.min(90, Math.max(10, +$('ths-hwrate').value || 60)), soon: c.soon }); $('ths-hwrate').value = hwCfg().rate; render(); });
   $('ths-rw').onclick = () => { state.hideRW = !state.hideRW; save(); render(); };
   $('ths-closed').onclick = () => { state.showClosed = !state.showClosed; save(); render(); };
   wireDonate(panel);
@@ -2557,6 +2559,7 @@ guard('Hospital', function () {
     $('ths-warrow').style.display = abroadHosp ? '' : 'none';
     $('ths-war').textContent = warCheckOn() ? 'On' : 'Off';
     $('ths-hw').textContent = hwCfg().on ? 'On' : 'Off';
+    $('ths-hwsoon').textContent = hwCfg().soon ? 'Sound on' : 'Sound off';
     $('ths-rw').closest('.cp-row').style.display = abroadHosp && !warCheckOn() ? 'none' : '';
     const cBtn = $('ths-closed');
     cBtn.textContent = state.showClosed ? 'Shown' : 'Hidden';
