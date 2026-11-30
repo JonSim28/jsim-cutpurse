@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.9.11
+// @version      1.9.12
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.9.11';   // keep in step with @version above
+const SCRIPT_VERSION = '1.9.12';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -203,11 +203,31 @@ const BRAND_SPECKLE = (() => {
 /* =================== KA-CHING ALERT SOUND (shared) =================== */
 // "Double ka-ching": drawer clunk + two-note bell, twice. Made on the spot, no sound files.
 // Phones only allow sound after you tap the page once, so the first tap anywhere switches audio on.
-let KC_AUDIO = null;
-function kcPrime() { try { KC_AUDIO = KC_AUDIO || new (window.AudioContext || window.webkitAudioContext)(); if (KC_AUDIO.state === 'suspended') KC_AUDIO.resume(); } catch {} }
-try { document.addEventListener('pointerdown', kcPrime, true); document.addEventListener('click', kcPrime, true); } catch {}
+// The phone can also pause web audio later (screen lock, switching apps, other sounds), so every tap re-wakes it,
+// and each alert wakes it before playing.
+let KC_AUDIO = null, KC_UNLOCKED = false;
+function kcPrime() {
+  try {
+    KC_AUDIO = KC_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+    if (KC_AUDIO.state !== 'running') KC_AUDIO.resume();
+    // iPhones fully switch sound on only when something actually plays inside a tap: play a moment of silence
+    const b = KC_AUDIO.createBuffer(1, 1, 22050), src = KC_AUDIO.createBufferSource();
+    src.buffer = b; src.connect(KC_AUDIO.destination); src.start(0);
+    KC_UNLOCKED = true;
+  } catch {}
+}
+try { ['touchend', 'pointerup', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, kcPrime, true)); } catch {}
+// For Settings: is sound ready on this page?
+function kcStatus() {
+  if (!KC_AUDIO || !KC_UNLOCKED) return 'waiting for a tap on this page';
+  return KC_AUDIO.state === 'running' ? 'ready' : 'paused by the phone (tap the page to wake it)';
+}
 function kaching(single) {   // single = one ring (used for the 30-second warning)
   const a = KC_AUDIO; if (!a) return;
+  if (a.state !== 'running') { try { const r = a.resume(); if (r && r.then) { r.then(() => kcPlay(a, single), () => {}); return; } } catch {} }
+  kcPlay(a, single);
+}
+function kcPlay(a, single) {
   try {
     const bell = (t, f, vol, len) => [[1, 1], [2.76, 0.35], [5.4, 0.15]].forEach(([m, g]) => {
       const o = a.createOscillator(), e = a.createGain();
@@ -787,7 +807,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.9.11';
+  const VERSION = '1.9.12';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2437,6 +2457,7 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl">Max FF</span><label class="ffmax"><input id="ths-ffmax" type="number" inputmode="decimal" step="0.1" min="0" placeholder="off" aria-label="Max FF"></label><span class="cp-hint">hide anyone above this</span></div>
       <div class="cp-row"><span class="cp-lbl">Ranked war</span><button id="ths-rw" type="button"></button></div>
       <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><label class="ffmax"><input id="ths-hwrate" type="number" inputmode="numeric" min="10" max="90" step="5" aria-label="Checks per minute"> /min</label><span class="cp-hint">checks Online/Idle self-hosp on any Torn page</span></div>
+      <div class="cp-row"><span class="cp-lbl">Sound</span><button id="ths-snd" type="button">Test sound</button><span class="cp-hint" id="ths-sndst"></span></div>
       <div class="cp-row"><span class="cp-lbl">30s warning</span><button id="ths-hwsoon" type="button"></button><span class="cp-hint">sound 30 seconds before an online self-hosp is out</span></div>
       <div class="cp-row"><span class="cp-lbl"></span><button id="ths-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">Torn's and abroad; stops the watch</span></div>
       <div class="cp-row" id="ths-warrow"><span class="cp-lbl">War check</span><button id="ths-war" type="button"></button><span class="cp-hint">abroad only</span></div>
@@ -2479,6 +2500,7 @@ guard('Hospital', function () {
   $('ths-war').onclick = () => { TS.set('cp_abwar', warCheckOn() ? '0' : '1', true); render(); if (warCheckOn()) { for (const id in baz) if (baz[id].facId && !wars[baz[id].facId]) baz[id].t = 0; queueBazaars(); } };
   $('ths-hw').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: !c.on, rate: c.rate, soon: c.soon }); render(); };
   $('ths-hwrate').value = hwCfg().rate;
+  $('ths-snd').onclick = () => { kcPrime(); kaching(); setTimeout(() => { $('ths-sndst').textContent = 'Sound: ' + kcStatus() + '. Heard nothing? Check the phone isn\'t on silent and the volume is up.'; }, 300); };
   $('ths-hwsoon').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: c.rate, soon: !c.soon }); render(); if (!c.soon) { try { kaching(true); } catch {} } };
   $('ths-hwclear').onclick = () => { const o = state.open, rw = state.hideRW, sc = state.showClosed; clearHospLists(); state = fresh(); state.open = o; state.hideRW = rw; state.showClosed = sc; if (abroadHosp) state.place = abroadHosp; save(); render(); $('ths-hwclear').textContent = 'Cleared'; setTimeout(() => { $('ths-hwclear').textContent = 'Clear hospital lists'; }, 2000); };
   $('ths-hwrate').addEventListener('change', () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: Math.min(90, Math.max(10, +$('ths-hwrate').value || 60)), soon: c.soon }); $('ths-hwrate').value = hwCfg().rate; render(); });
@@ -2560,6 +2582,7 @@ guard('Hospital', function () {
     $('ths-war').textContent = warCheckOn() ? 'On' : 'Off';
     $('ths-hw').textContent = hwCfg().on ? 'On' : 'Off';
     $('ths-hwsoon').textContent = hwCfg().soon ? 'Sound on' : 'Sound off';
+    if (!/Heard nothing/.test($('ths-sndst').textContent)) $('ths-sndst').textContent = 'Sound: ' + kcStatus();
     $('ths-rw').closest('.cp-row').style.display = abroadHosp && !warCheckOn() ? 'none' : '';
     const cBtn = $('ths-closed');
     cBtn.textContent = state.showClosed ? 'Shown' : 'Hidden';
