@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.10.0
+// @version      1.10.1
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.10.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.10.1';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -224,8 +224,17 @@ function kcStatus() {
 }
 function kaching(single) {   // single = one ring (used for the 30-second warning)
   const a = KC_AUDIO; if (!a) return;
-  if (a.state !== 'running') { try { const r = a.resume(); if (r && r.then) { r.then(() => kcPlay(a, single), () => {}); return; } } catch {} }
-  kcPlay(a, single);
+  const go = () => {
+    // iPhone can leave audio "running" with its clock frozen (another tab or app took the sound): restart it first
+    const t1 = a.currentTime;
+    setTimeout(() => {
+      if (a.state === 'running' && a.currentTime === t1) {
+        try { a.suspend().then(() => a.resume()).then(() => kcPlay(a, single), () => kcPlay(a, single)); } catch { kcPlay(a, single); }
+      } else kcPlay(a, single);
+    }, 120);
+  };
+  if (a.state !== 'running') { try { const r = a.resume(); if (r && r.then) { r.then(go, () => {}); return; } } catch {} }
+  go();
 }
 let KC_LAST = null;   // for the alert log: what happened to the last sound
 function kcPlay(a, single) {
@@ -261,7 +270,7 @@ function kcReport(cb, asked, t0) {
       const moved = a.currentTime - t0;
       cb(a.state === 'running' && moved > 0.3 ? 'played' : `asked, but audio ${a.state === 'running' ? 'clock stuck' : 'is ' + a.state} (phone blocked it)`);
     } catch (e) { cb('?'); }
-  }, 1200);
+  }, 1800);
 }
 
 /* =================== RANKED WAR CHECK FOR SELF-HOSP ABROAD (shared setting) =================== */
@@ -711,17 +720,24 @@ guard('HospWatch', function () {
     while (box.children.length > 4) box.firstChild.remove();
     setTimeout(() => t.remove(), ms || 15000);
   }
-  // Each alert once, across tabs
+  // Each alert once PER TAB (kept across page changes in that tab), so the tab you're looking at always gets it.
+  // PDA keeps background tabs awake, so "first tab wins" could send an alert to a tab you couldn't see or hear.
   function fire(tag, fn) {
-    const f = J('cp_hw_fired', {}), now = Date.now();
+    let f = {}; try { f = JSON.parse(sessionStorage.getItem('cp_hw_shown') || '{}'); } catch {}
+    const now = Date.now();
     if (f[tag]) return;
     for (const k in f) if (now - f[k] > 3600e3) delete f[k];
-    f[tag] = now; TS.set('cp_hw_fired', f); fn();
+    f[tag] = now; try { sessionStorage.setItem('cp_hw_shown', JSON.stringify(f)); } catch {}
+    fn();
+  }
+  // Tell every tab that someone is out (the profile checks run in one tab only)
+  function markOut(p, early) {
+    const o = J('cp_hw_out', {});
+    if (!o[p.id] || Date.now() - (o[p.id].t || o[p.id]) > 10 * 60000) { o[p.id] = { t: Date.now(), early: !!early, name: p.name }; TS.set('cp_hw_out', o); }
   }
   function outAlert(p, early) {
-    fire(`out-${p.id}`, () => {
-      try { const f = J('cp_hw_fired', {}); setTimeout(() => { try { const g = J('cp_hw_fired', {}); delete g[`soon-${p.id}`]; delete g[`out-${p.id}`]; delete g[`miss-${p.id}`]; TS.set('cp_hw_fired', g); } catch {} }, 10 * 60000); } catch {}
-      const o = J('cp_hw_out', {}); o[p.id] = Date.now(); TS.set('cp_hw_out', o);
+    markOut(p, early);
+    fire(`out-${p.id}-${Math.round((p.until || 0) / 600000)}`, () => {
       const before = kcStatus(), asked = Date.now() - 1, t0 = KC_AUDIO ? KC_AUDIO.currentTime : 0;
       try { kaching(); } catch {}
       kcReport(r => hwLog(`${early ? 'OUT EARLY' : 'OUT'} ${p.name} · before: ${before} · sound ${r}`), asked, t0);
@@ -768,7 +784,8 @@ guard('HospWatch', function () {
     for (const id in all) {
       const p = all[id], sn = seen[id] || {};
       const until = sn.until ? sn.until * 1000 : p.outAt || 0;
-      if (outs[id] && outs[id] > (p.seenAt || 0)) continue;            // already seen leaving
+      const ot = outs[id] && (outs[id].t || outs[id]);
+      if (ot && ot > (p.seenAt || 0)) continue;                         // already seen leaving
       if (!until || until < now - 60000) continue;                      // timer long gone
       const f = ff[id]; if (maxFF != null && f && f.ff != null && +f.ff > maxFF) continue;
       const act = String((sn.t && sn.t > ((baz[id] || {}).t || 0) ? sn.act : (baz[id] || {}).activity) || '').toLowerCase();
@@ -788,16 +805,18 @@ guard('HospWatch', function () {
   function timerAlerts(c, now) {
     // Everyone on the list (Online, Idle and Offline): a timer running out needs no API call
     const list = pool(now, listsFor(J('cp_hw_me', null)));
+    // Outs spotted by the profile checks in another tab
+    const outsAll = J('cp_hw_out', {});
+    for (const id in outsAll) { const o = outsAll[id]; if (o && typeof o === 'object' && now - o.t < 60000) outAlert({ id: +id, name: o.name || '#' + id, until: 0 }, o.early); }
     for (const p of list) {
       const left = p.until - now;
-      if (left > 0 && left <= 30000) fire(`soon-${p.id}`, () => {
+      if (left > 0 && left <= 30000) fire(`soon-${p.id}-${Math.round(p.until / 600000)}`, () => {
         toast(`\u23F0 ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 12000);
         if (!c.soon) hwLog(`30s WARNING ${p.name} (${Math.ceil(left / 1000)}s left) · sound switched off in Settings`);
         else { const before = kcStatus(), asked = Date.now() - 1, t0 = KC_AUDIO ? KC_AUDIO.currentTime : 0; try { kaching(true); } catch {} kcReport(r => hwLog(`30s WARNING ${p.name} (${Math.ceil(left / 1000)}s left) · before: ${before} · sound ${r}`), asked, t0); }
       });
       if (left <= 0 && left > -60000) {
-        if (!J('cp_hw_fired', {})[`soon-${p.id}`]) fire(`miss-${p.id}`, () => hwLog(`no 30s warning for ${p.name}: timer was already up when this page first saw it`));
-        outAlert(p, false);
+        outAlert({ id: p.id, name: p.name, until: 0 }, false);
       }
     }
   }
@@ -854,7 +873,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.10.0';
+  const VERSION = '1.10.1';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2747,7 +2766,7 @@ guard('Hospital', function () {
     // Exact release times read by the out-alert watch
     try { const snW = JSON.parse(lsGet('cp_hw_seen') || '{}'); for (const id in snW) { const pl = state.players[id], w = snW[id]; if (pl && w.until && w.state === 'Hospital' && w.t > (pl.seenAt || 0) - 600000 && pl.outAt !== w.until * 1000 && (!pl.outAt || Math.abs(pl.outAt - w.until * 1000) < 6 * 3600e3)) { pl.outAt = w.until * 1000; pl.outExact = true; changed = true; } } } catch {}
     // Out early (seen by the out-alert watch): show OUT now
-    try { const outsW = JSON.parse(lsGet('cp_hw_out') || '{}'); for (const id in outsW) { const pl = state.players[id]; if (pl && outsW[id] > (pl.seenAt || 0) && (!pl.outAt || pl.outAt > outsW[id])) { pl.outAt = outsW[id]; changed = true; } } } catch {}
+    try { const outsW = JSON.parse(lsGet('cp_hw_out') || '{}'); for (const id in outsW) { const pl = state.players[id], ot = outsW[id] && (outsW[id].t || outsW[id]); if (pl && ot > (pl.seenAt || 0) && (!pl.outAt || pl.outAt > ot)) { pl.outAt = ot; changed = true; } } } catch {}
     for (const id in state.players) {
       const o = state.players[id].outAt;
       if (o && now - o > 60000) { delete state.players[id]; changed = true; }
