@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.9.17
+// @version      1.10.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.9.17';   // keep in step with @version above
+const SCRIPT_VERSION = '1.10.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -280,43 +280,51 @@ const getXan = () => { try { return JSON.parse(lsGet(XAN_KEY)) || { c: {} }; } c
 const snapQ = t => Math.ceil(t / 900) * 900;   // next quarter hour (seconds)
 const nearQ = t => Math.round(t / 60) * 60;    // nearest minute (watcher data shows restocks don't keep to the quarter hour)
 const median = a => { const b = a.slice().sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
-function xanRatio(c) { const r = (c.ratios || []).slice(-5); return r.length ? median(r) : 0.5; }
-// One new reading for a country: spot sell-outs and restocks
+// What the watcher's data shows: Xanax comes back about 2 hours after it SELLS OUT, however long the
+// sell-out took. Tiny "restocks" that vanish at once are players selling Xanax back to the shop: ignored.
+const XAN_GAP = 80 * 60;            // a comeback sooner than this after a sell-out is a sell-back, not a restock...
+const XAN_BIG = 1000;               // ...unless it's a big one
+const XAN_DEFAULT_WAIT = 120 * 60;  // until enough restocks have been seen in that country
+const pct = (a, p) => { const b = a.slice().sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.max(0, Math.round((b.length - 1) * p)))]; };
+function xanWait(c) {
+  const w = (c.waits || []).slice(-12);
+  if (w.length < 3) return { mid: XAN_DEFAULT_WAIT, lo: XAN_DEFAULT_WAIT - 12 * 60, hi: XAN_DEFAULT_WAIT + 15 * 60, n: w.length };
+  return { mid: median(w), lo: Math.min(median(w) - 5 * 60, pct(w, 0.15)), hi: Math.max(median(w) + 5 * 60, pct(w, 0.85)), n: w.length };
+}
+// One new reading for a country: spot real sell-outs and real restocks
 function xanObserve(c, t, q, cost) {
   const prev = c.hist && c.hist.length ? c.hist[c.hist.length - 1] : null;
   if (prev && prev[0] >= t) return;                       // already have this reading
   c.hist = (c.hist || []).concat([[t, q]]).filter(h => t - h[0] < 72 * 3600).slice(-2500);
   c.cost = cost;
   if (!prev) return;
-  if (prev[1] > 0 && q === 0) c.emptyAt = Math.round((prev[0] + t) / 2);                       // sold out between the two readings
-  if (prev[1] === 0 && q > 0) {                                                               // came back
-    const back = Math.round((prev[0] + t) / 2);   // came back between the two readings
-    if (c.emptyAt && c.fullAt && c.emptyAt > c.fullAt && back > c.emptyAt) {
-      const r = (back - c.emptyAt) / (c.emptyAt - c.fullAt);
-      if (r > 0.05 && r < 3) c.ratios = (c.ratios || []).concat([+r.toFixed(3)]).slice(-10);
+  const mid = Math.round((prev[0] + t) / 2);
+  if (prev[1] > 0 && q === 0 && (!c.emptyAt || (c.fullAt && c.fullAt > c.emptyAt))) c.emptyAt = mid;   // sold out (a sell-back emptying again doesn't move it)
+  if (prev[1] === 0 && q > 0 && (!c.emptyAt || mid - c.emptyAt >= XAN_GAP || q >= XAN_BIG)) {         // a real restock
+    if (c.emptyAt && c.fullAt && c.emptyAt > c.fullAt) {
+      const w = mid - c.emptyAt;
+      if (w >= 30 * 60 && w <= 5 * 3600) c.waits = (c.waits || []).concat([w]).slice(-20);
     }
-    c.fullAt = back; c.emptyAt = 0;
+    c.fullAt = mid;
   }
-  if (q > prev[1] + 50 && prev[1] > 0) c.fullAt = Math.round((prev[0] + t) / 2);             // topped up while not empty
 }
 function xanPredict(c, nowS) {
   const last = c.hist && c.hist[c.hist.length - 1];
   if (!last) return null;
-  const q = last[1], ratio = xanRatio(c);
+  const q = last[1], W = xanWait(c);
   if (q === 0) {
-    if (!c.emptyAt) return { q, note: 'out of stock' };
-    if (!c.fullAt || c.fullAt >= c.emptyAt) return { q, emptyAt: c.emptyAt, note: 'learning: needs to see one restock first' };
-    const at = nearQ(c.emptyAt + ratio * (c.emptyAt - c.fullAt));
-    return { q, emptyAt: c.emptyAt, restock: Math.max(at, nowS), overdue: at < nowS };
+    if (!c.emptyAt) return { q, note: 'out of stock (sell-out not seen yet)' };
+    const at = c.emptyAt + W.mid;
+    return { q, emptyAt: c.emptyAt, restock: Math.max(at, nowS), lo: c.emptyAt + W.lo, hi: c.emptyAt + W.hi, overdue: nowS > c.emptyAt + W.hi, due: nowS >= c.emptyAt + W.lo && nowS <= c.emptyAt + W.hi, W };
   }
-  // In stock: estimate the sell-out from the recent sell rate, then the restock after that
+  // In stock: estimate the sell-out from the recent sell rate, then about 2 hours after that
   const since = (c.hist || []).filter(h => h[0] >= (c.fullAt || 0) && h[0] > nowS - 3 * 3600 && h[1] > 0);
-  if (since.length < 3 || !c.fullAt) return { q, note: since.length < 3 ? 'learning the sell rate' : 'learning' };
+  if (since.length < 3) return { q, note: 'working out the sell rate' };
   const a = since[0], b = since[since.length - 1];
   const rate = (a[1] - b[1]) / Math.max(1, b[0] - a[0]);   // items per second
   if (rate <= 0) return { q, note: 'not selling right now' };
   const empty = b[0] + b[1] / rate;
-  return { q, emptySoon: empty, restock: nearQ(empty + ratio * (empty - c.fullAt)) };
+  return { q, emptySoon: empty, restock: empty + W.mid, W };
 }
 function httpGetX(url) {
   if (typeof PDA_httpGet === 'function') return PDA_httpGet(url, {});
@@ -346,8 +354,6 @@ async function xanPoll(force) {
           for (const h of (sc.hist || []).concat(mine.hist || [])) byT.set(h[0], h);
           const merged = {};
           for (const h of [...byT.values()].sort((a, b) => a[0] - b[0])) xanObserve(merged, h[0], h[1], sc.cost || mine.cost);
-          const rs = [...new Set((mine.ratios || []).concat(sc.ratios || []).concat(merged.ratios || []))];
-          if (rs.length) merged.ratios = rs.slice(-10);
           merged.seen = Math.max(sc.seen || 0, mine.seen || 0);
           x.c[code] = merged;
         }
@@ -406,7 +412,8 @@ function xanHTML() {
       const last = c.hist && c.hist[c.hist.length - 1], age = last ? Math.max(0, Math.round((nowS - last[0]) / 60)) : null;
       let line;
       if (p.q > 0) line = `<b class="ok">${p.q.toLocaleString('en-GB')} in stock</b>` + (p.emptySoon ? ` · sells out ~${hhmm(p.emptySoon)} · next restock ~<b>${hhmm(p.restock)}</b>` : p.note ? ` · <i>${p.note}</i>` : '');
-      else if (p.restock) line = `<b class="out">out</b>${p.emptyAt ? ' since ~' + hhmm(p.emptyAt) : ''} · restock ~<b>${hhmm(p.restock)}</b> (${inMins(p.restock, nowS)})${p.overdue ? ' <i>overdue: due any minute</i>' : ''}`;
+      else if (p.restock && p.overdue) line = `<b class="out">out</b> since ~${hhmm(p.emptyAt)} · was due ~${hhmm(p.emptyAt + p.W.mid)} · <b class="out">late</b> <i>${nowS - (p.emptyAt + p.W.hi) > 3600 ? 'shops sometimes stay empty for hours: no reliable time' : 'any minute now'}</i>`;
+      else if (p.restock) line = `<b class="out">out</b> since ~${hhmm(p.emptyAt)} · restock ~<b>${hhmm(p.restock)}</b> (${p.due ? 'due now' : inMins(p.restock, nowS)}) <span class="cp-xan-age">window ${hhmm(p.lo)}–${hhmm(p.hi)}</span>`;
       else line = `<b class="out">out</b>${p.emptyAt ? ' since ~' + hhmm(p.emptyAt) : ''}${p.note ? ` · <i>${p.note}</i>` : ''}`;
       if (c.fullAt) { const ago = Math.max(0, Math.round((nowS - c.fullAt) / 60)); line += ` · <span class="cp-xan-last">last restock ${hhmm(c.fullAt)}${ago >= 24 * 60 ? ' ' + new Date(c.fullAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : ''} (${ago < 60 ? ago + 'm' : Math.floor(ago / 60) + 'h ' + (ago % 60) + 'm'} ago)</span>`; }
       else line += ' · <span class="cp-xan-last">last restock: not seen yet</span>';
@@ -415,7 +422,7 @@ function xanHTML() {
     }).join('') || '<div class="cp-xan-row"><i>Loading stock from YATA&hellip;</i></div>';
     if (xanErr) body += `<div class="cp-xan-row err">${xanErr.replace(/[<>&]/g, '')}</div>`;
     const srvAge = x.srv ? Math.round((nowS - x.srv) / 60) : null;
-    body += `<div class="cp-xan-row cp-xan-note">Predictions, not Torn data. Learned around the clock by the J_Sim stock watcher${srvAge == null ? '' : ` (last check ${srvAge < 1 ? 'just now' : srvAge + 'm ago'})`}, plus what you see live.</div>`;
+    body += `<div class="cp-xan-row cp-xan-note">Predictions, not Torn data: Xanax comes back about 2 hours after it sells out (each country's own wait is learned). Learned around the clock by the J_Sim stock watcher${srvAge == null ? '' : ` (last check ${srvAge < 1 ? 'just now' : srvAge + 'm ago'})`}, plus what you see live.</div>`;
   }
   return `<div class="cp-xan-head" role="button" tabindex="0">${open ? '&#9662;' : '&#9656;'} &#128138; Xanax restock &amp; price</div>${body}`;
 }
@@ -847,7 +854,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.9.17';
+  const VERSION = '1.10.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
