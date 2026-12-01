@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.10.1
+// @version      1.10.2
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.10.1';   // keep in step with @version above
+const SCRIPT_VERSION = '1.10.2';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -217,6 +217,13 @@ function kcPrime() {
   } catch {}
 }
 try { ['touchend', 'pointerup', 'click', 'keydown'].forEach(ev => document.addEventListener(ev, kcPrime, true)); } catch {}
+// Some app browsers let a page start sound without a tap: try once on load
+try {
+  const a0 = new (window.AudioContext || window.webkitAudioContext)();
+  const r0 = a0.resume();
+  setTimeout(() => { if (a0.state === 'running' && !KC_AUDIO) { KC_AUDIO = a0; KC_UNLOCKED = true; } else if (a0 !== KC_AUDIO) { try { a0.close(); } catch {} } }, 600);
+  if (r0 && r0.catch) r0.catch(() => {});
+} catch {}
 // For Settings: is sound ready on this page?
 function kcStatus() {
   if (!KC_AUDIO || !KC_UNLOCKED) return 'waiting for a tap on this page';
@@ -726,7 +733,8 @@ guard('HospWatch', function () {
     let f = {}; try { f = JSON.parse(sessionStorage.getItem('cp_hw_shown') || '{}'); } catch {}
     const now = Date.now();
     if (f[tag]) return;
-    for (const k in f) if (now - f[k] > 3600e3) delete f[k];
+    for (const k in f) if (now - f[k] > 10 * 60000) delete f[k];   // the same player can be alerted again after 10 minutes (a new hospital stay)
+    if (f[tag]) return;
     f[tag] = now; try { sessionStorage.setItem('cp_hw_shown', JSON.stringify(f)); } catch {}
     fn();
   }
@@ -737,7 +745,7 @@ guard('HospWatch', function () {
   }
   function outAlert(p, early) {
     markOut(p, early);
-    fire(`out-${p.id}-${Math.round((p.until || 0) / 600000)}`, () => {
+    fire(`out-${p.id}`, () => {
       const before = kcStatus(), asked = Date.now() - 1, t0 = KC_AUDIO ? KC_AUDIO.currentTime : 0;
       try { kaching(); } catch {}
       kcReport(r => hwLog(`${early ? 'OUT EARLY' : 'OUT'} ${p.name} · before: ${before} · sound ${r}`), asked, t0);
@@ -810,7 +818,7 @@ guard('HospWatch', function () {
     for (const id in outsAll) { const o = outsAll[id]; if (o && typeof o === 'object' && now - o.t < 60000) outAlert({ id: +id, name: o.name || '#' + id, until: 0 }, o.early); }
     for (const p of list) {
       const left = p.until - now;
-      if (left > 0 && left <= 30000) fire(`soon-${p.id}-${Math.round(p.until / 600000)}`, () => {
+      if (left > 0 && left <= 30000) fire(`soon-${p.id}`, () => {
         toast(`\u23F0 ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 12000);
         if (!c.soon) hwLog(`30s WARNING ${p.name} (${Math.ceil(left / 1000)}s left) · sound switched off in Settings`);
         else { const before = kcStatus(), asked = Date.now() - 1, t0 = KC_AUDIO ? KC_AUDIO.currentTime : 0; try { kaching(true); } catch {} kcReport(r => hwLog(`30s WARNING ${p.name} (${Math.ceil(left / 1000)}s left) · before: ${before} · sound ${r}`), asked, t0); }
@@ -820,9 +828,20 @@ guard('HospWatch', function () {
       }
     }
   }
+  // Sound needs a tap on each page: when someone is close to coming out and this page isn't armed, say so
+  const arm = Object.assign(document.createElement('button'), { id: 'cp-arm', type: 'button' });
+  arm.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:64px;z-index:2147483646;display:none;border:2px solid #ecc94b;border-radius:18px;background:#3d3412;color:#fefcbf;font:700 13px Arial;padding:8px 14px;box-shadow:0 3px 10px #000a';
+  arm.textContent = '\u{1F507} Tap to switch alert sounds on';
+  arm.onclick = () => { kcPrime(); arm.style.display = 'none'; };
+  document.body.appendChild(arm);
+  function armCheck(c, now) {
+    const need = c.on && !(KC_AUDIO && KC_UNLOCKED && KC_AUDIO.state === 'running') && pool(now, listsFor(J('cp_hw_me', null))).some(p => p.until - now > 0 && p.until - now < 5 * 60000);
+    arm.style.display = need && !box.children.length ? '' : 'none';
+  }
   async function tick() {
     const c = hwCfg(), now = Date.now();
-    if (!c.on || document.hidden) return;
+    if (!c.on || document.hidden) { arm.style.display = 'none'; return; }
+    if (now - lastTimer >= 1000) { try { armCheck(c, now); } catch {} }
     if (now - lastTimer >= 1000) { lastTimer = now; try { timerAlerts(c, now); } catch {} }
     if (busy || now < next) return;
     const k = key(); if (!k) { next = now + 10000; return; }
@@ -873,7 +892,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.10.1';
+  const VERSION = '1.10.2';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
