@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.9.16
+// @version      1.9.17
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.9.16';   // keep in step with @version above
+const SCRIPT_VERSION = '1.9.17';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -227,7 +227,9 @@ function kaching(single) {   // single = one ring (used for the 30-second warnin
   if (a.state !== 'running') { try { const r = a.resume(); if (r && r.then) { r.then(() => kcPlay(a, single), () => {}); return; } } catch {} }
   kcPlay(a, single);
 }
+let KC_LAST = null;   // for the alert log: what happened to the last sound
 function kcPlay(a, single) {
+  KC_LAST = { t: Date.now(), state: a.state, time: a.currentTime };
   try {
     const bell = (t, f, vol, len) => [[1, 1], [2.76, 0.35], [5.4, 0.15]].forEach(([m, g]) => {
       const o = a.createOscillator(), e = a.createGain();
@@ -245,7 +247,21 @@ function kcPlay(a, single) {
     const ring = t => { noise(t, 0.06, 900, 0.5, 0.8); noise(t + 0.05, 0.04, 2500, 0.25, 2); bell(t + 0.09, 2093, 0.18, 0.5); bell(t + 0.2, 2637, 0.16, 0.9); };
     const t0 = a.currentTime + 0.02;
     ring(t0); if (!single) ring(t0 + 0.38);
-  } catch {}
+    KC_LAST.ok = true;
+  } catch (e) { KC_LAST.err = String(e && e.message || e); }
+}
+// Checked a moment after a sound was asked for: did the phone actually let it run?
+function kcReport(cb, asked, t0) {
+  setTimeout(() => {
+    try {
+      const a = KC_AUDIO;
+      if (!a) return cb('no sound allowed yet (tap the page)');
+      if (!KC_LAST || KC_LAST.t < asked) return cb(`not played (audio was ${a.state}, could not wake it)`);
+      if (KC_LAST.err) return cb('failed: ' + KC_LAST.err);
+      const moved = a.currentTime - t0;
+      cb(a.state === 'running' && moved > 0.3 ? 'played' : `asked, but audio ${a.state === 'running' ? 'clock stuck' : 'is ' + a.state} (phone blocked it)`);
+    } catch (e) { cb('?'); }
+  }, 1200);
 }
 
 /* =================== RANKED WAR CHECK FOR SELF-HOSP ABROAD (shared setting) =================== */
@@ -651,6 +667,14 @@ const HOSP_ADJ = { Mexican: 'Mexico', Caymanian: 'Cayman Islands', Canadian: 'Ca
 const placeOfHospLabel = label => { const m = String(label || '').match(/^(.+?) Hospital$/); return m && HOSP_ADJ[m[1]] ? HOSP_ADJ[m[1]] : ''; };
 // Clears both hospital lists (Torn's and abroad), which also stops the out-alert watch
 function clearHospLists() { ['ths_state', 'ths_state_ab', 'cp_hw_seen', 'cp_hw_out'].forEach(lsDel); }
+// Alert log (Settings): what fired, when, and whether sound could play
+function hwLog(text) {
+  try {
+    const l = JSON.parse(lsGet('cp_hw_log') || '[]');
+    l.unshift({ t: Date.now(), text, page: location.pathname.replace(/^\//, '').replace('.php', '') || 'home', v: SCRIPT_VERSION });
+    TS.set('cp_hw_log', l.slice(0, 25));
+  } catch {}
+}
 const hwCfg = () => { let c = {}; try { c = JSON.parse(lsGet('cp_hw')) || {}; } catch {} return { on: c.on !== false, rate: Math.min(90, Math.max(10, +c.rate || 60)), soon: c.soon !== false }; };
 guard('HospWatch', function () {
   // Same id for this tab across page changes, so the watch carries straight on when you move between pages
@@ -689,9 +713,11 @@ guard('HospWatch', function () {
   }
   function outAlert(p, early) {
     fire(`out-${p.id}`, () => {
-      try { const f = J('cp_hw_fired', {}); setTimeout(() => { try { const g = J('cp_hw_fired', {}); delete g[`soon-${p.id}`]; delete g[`out-${p.id}`]; TS.set('cp_hw_fired', g); } catch {} }, 10 * 60000); } catch {}
+      try { const f = J('cp_hw_fired', {}); setTimeout(() => { try { const g = J('cp_hw_fired', {}); delete g[`soon-${p.id}`]; delete g[`out-${p.id}`]; delete g[`miss-${p.id}`]; TS.set('cp_hw_fired', g); } catch {} }, 10 * 60000); } catch {}
       const o = J('cp_hw_out', {}); o[p.id] = Date.now(); TS.set('cp_hw_out', o);
+      const before = kcStatus(), asked = Date.now() - 1, t0 = KC_AUDIO ? KC_AUDIO.currentTime : 0;
       try { kaching(); } catch {}
+      kcReport(r => hwLog(`${early ? 'OUT EARLY' : 'OUT'} ${p.name} · before: ${before} · sound ${r}`), asked, t0);
       try { navigator.vibrate && navigator.vibrate(early ? [250, 100, 250, 100, 250] : [200, 100, 200]); } catch {}
       toast(early ? `⚡ ${p.name} is out early (revived or medded out)` : `✅ ${p.name} is out of hospital`, p.id, early ? 'early' : '');
     });
@@ -759,9 +785,11 @@ guard('HospWatch', function () {
       const left = p.until - now;
       if (left > 0 && left <= 30000) fire(`soon-${p.id}`, () => {
         toast(`\u23F0 ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 12000);
-        if (c.soon) { try { kaching(true); } catch {} }
+        if (!c.soon) hwLog(`30s WARNING ${p.name} (${Math.ceil(left / 1000)}s left) · sound switched off in Settings`);
+        else { const before = kcStatus(), asked = Date.now() - 1, t0 = KC_AUDIO ? KC_AUDIO.currentTime : 0; try { kaching(true); } catch {} kcReport(r => hwLog(`30s WARNING ${p.name} (${Math.ceil(left / 1000)}s left) · before: ${before} · sound ${r}`), asked, t0); }
       });
       if (left <= 0 && left > -60000) {
+        if (!J('cp_hw_fired', {})[`soon-${p.id}`]) fire(`miss-${p.id}`, () => hwLog(`no 30s warning for ${p.name}: timer was already up when this page first saw it`));
         outAlert(p, false);
       }
     }
@@ -819,7 +847,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.9.16';
+  const VERSION = '1.9.17';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2471,6 +2499,8 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><label class="ffmax"><input id="ths-hwrate" type="number" inputmode="numeric" min="10" max="90" step="5" aria-label="Checks per minute"> /min</label><span class="cp-hint">checks Online/Idle self-hosp on any Torn page</span></div>
       <div class="cp-row"><span class="cp-lbl">Sound</span><button id="ths-snd" type="button">Test sound</button><span class="cp-hint" id="ths-sndst"></span></div>
       <div class="cp-row"><span class="cp-lbl">30s warning</span><button id="ths-hwsoon" type="button"></button><span class="cp-hint">sound 30 seconds before any self-hosp on the list is out</span></div>
+      <div class="cp-row"><span class="cp-lbl">Alert log</span><button id="ths-hwlogbtn" type="button">Show</button><span class="cp-hint">recent alerts and sound status</span></div>
+      <div id="ths-hwlog" style="display:none"></div>
       <div class="cp-row"><span class="cp-lbl"></span><button id="ths-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">Torn's and abroad; stops the watch</span></div>
       <div class="cp-row" id="ths-warrow"><span class="cp-lbl">War check</span><button id="ths-war" type="button"></button><span class="cp-hint">abroad only</span></div>
       <div class="cp-row"><span class="cp-lbl">Closed</span><button id="ths-closed" type="button"></button><span class="cp-hint">closed or no bazaar</span></div>
@@ -2513,6 +2543,14 @@ guard('Hospital', function () {
   $('ths-hw').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: !c.on, rate: c.rate, soon: c.soon }); render(); };
   $('ths-hwrate').value = hwCfg().rate;
   $('ths-snd').onclick = () => { kcPrime(); kaching(); setTimeout(() => { $('ths-sndst').textContent = 'Sound: ' + kcStatus() + '. Heard nothing? Check the phone isn\'t on silent and the volume is up.'; }, 300); };
+  const drawLog = () => {
+    let l = []; try { l = JSON.parse(lsGet('cp_hw_log') || '[]'); } catch {}
+    const tm = t => { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':'); };
+    $('ths-hwlog').innerHTML = (l.length ? l.map(e => `<div class="cp-mug-row" style="display:block"><b style="color:#fbd38d">${tm(e.t)}</b> ${esc(e.text)} <span class="cp-mug-ago" style="width:auto">· ${esc(e.page)} · v${esc(e.v)}</span></div>`).join('') : '<div class="cp-mug-empty">Nothing yet. Alerts show here as they happen.</div>') + `<div class="cp-hint">Sound right now: ${esc(kcStatus())}</div>`;
+  };
+  $('ths-hwlogbtn').onclick = () => { const box = $('ths-hwlog'), on = box.style.display === 'none'; box.style.display = on ? '' : 'none'; $('ths-hwlogbtn').textContent = on ? 'Hide' : 'Show'; if (on) drawLog(); };
+  window.addEventListener('storage', e => { if (e.key === 'cp_hw_log' && $('ths-hwlog').style.display !== 'none') drawLog(); });
+  setInterval(() => { if ($('ths-hwlog').style.display !== 'none') drawLog(); }, 3000);
   $('ths-hwsoon').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: c.rate, soon: !c.soon }); render(); if (!c.soon) { try { kaching(true); } catch {} } };
   $('ths-hwclear').onclick = () => { const o = state.open, rw = state.hideRW, sc = state.showClosed; clearHospLists(); state = fresh(); state.open = o; state.hideRW = rw; state.showClosed = sc; if (abroadHosp) state.place = abroadHosp; save(); render(); $('ths-hwclear').textContent = 'Cleared'; setTimeout(() => { $('ths-hwclear').textContent = 'Clear hospital lists'; }, 2000); };
   $('ths-hwrate').addEventListener('change', () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: Math.min(90, Math.max(10, +$('ths-hwrate').value || 60)), soon: c.soon }); $('ths-hwrate').value = hwCfg().rate; render(); });
