@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.9.12
+// @version      1.9.13
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.9.12';   // keep in step with @version above
+const SCRIPT_VERSION = '1.9.13';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -748,10 +748,23 @@ guard('HospWatch', function () {
     if (!l || l.tab === TAB || now - l.t > 5000) { TS.set('cp_hw_lease', { tab: TAB, t: now }); return true; }
     return false;
   }
-  let i = 0, busy = false, next = 0, calls = 0, outs = 0, err = '';
+  let i = 0, busy = false, next = 0, calls = 0, outs = 0, err = '', lastTimer = 0;
+  // Countdown alerts (30 seconds left / timer up): every second in whichever tab you're looking at,
+  // separate from the profile checks, so an API pause or another tab can't make them miss their moment
+  function timerAlerts(c, now) {
+    const list = pool(now, listsFor(J('cp_hw_me', null)));
+    for (const p of list) {
+      if (!p.online) continue;
+      const left = p.until - now;
+      if (left > 0 && left <= 30000) fire(`soon-${p.id}-${Math.round(p.until / 60000)}`, () => { toast(`\u{1F3E5} ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 8000); if (c.soon) { try { kaching(true); } catch {} } });
+      if (left <= 0 && left > -60000) outAlert(p, false);
+    }
+  }
   async function tick() {
     const c = hwCfg(), now = Date.now();
-    if (!c.on || document.hidden || busy || now < next) return;
+    if (!c.on || document.hidden) return;
+    if (now - lastTimer >= 1000) { lastTimer = now; try { timerAlerts(c, now); } catch {} }
+    if (busy || now < next) return;
     const k = key(); if (!k) { next = now + 10000; return; }
     // Anything on either list at all? If not, no calls (not even "where am I")
     if (!pool(now, ['ths_state', 'ths_state_ab']).some(p => p.online)) { TS.set('cp_hw_stat', { watch: 0, calls, outs, err, rate: c.rate, t: now, where: '' }); next = now + 3000; return; }
@@ -759,13 +772,6 @@ guard('HospWatch', function () {
     const me = await whereAmI(k, now);
     const keys = listsFor(me);
     const list = pool(now, keys);
-    // Timers that have run out (no API needed): online/idle players only
-    for (const p of list) {
-      const left = p.until - now;
-      if (!p.online) continue;
-      if (left > 0 && left <= 30000) fire(`soon-${p.id}-${Math.round(p.until / 60000)}`, () => { toast(`\u{1F3E5} ${p.name} out in ${Math.ceil(left / 1000)}s`, p.id, 'soon', 8000); if (c.soon) { try { kaching(true); } catch {} } });
-      if (left <= 0) outAlert(p, false);
-    }
     const watch = list.filter(p => p.online && p.until - now > 5000).sort((a, b) => a.id - b.id);
     const where = !me ? '' : me.loc === 'flying' ? 'flying: paused' : me.loc === 'Torn' ? "Torn's hospital list" : keys.length ? `${me.loc} hospital list` : `no hospital list for ${me.loc}`;
     TS.set('cp_hw_stat', { watch: watch.length, calls, outs, err, rate: c.rate, t: now, where });
@@ -807,7 +813,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.9.12';
+  const VERSION = '1.9.13';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2330,7 +2336,7 @@ guard('Hospital', function () {
             revivable: j.revivable === undefined ? null : +j.revivable,
           };
           const until = j.status && +j.status.until;
-          if (until && state.players[id]) { state.players[id].outAt = until * 1000; state.players[id].outExact = true; }
+          if (until && state.players[id]) { state.players[id].outAt = until * 1000; state.players[id].outExact = true; save(); }   // saved so the out-alert watch on other pages sees the exact time
           apiErr = '';
           ls.set('ths_baz', baz);
           if (baz[id].facId && (!abroadHosp || warCheckOn())) await checkWar(baz[id].facId);
