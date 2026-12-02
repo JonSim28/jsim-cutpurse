@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.12.0
+// @version      1.12.1
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.12.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.12.1';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -354,15 +354,52 @@ function mugTag(id, mugs) {
   const n = r.mugs.length;
   return `<span class="cp-mug" title="Mugged ${n} time${n === 1 ? '' : 's'}">&#128176; ${fmtMoney(last.a)} &middot; ${agoShort(last.t)} ago${n > 1 ? ' &middot; x' + n : ''}</span>`;
 }
+/* ---- Trip sessions: from landing in a country until you leave it ---- */
+// Torn marks every page: data-abroad / data-traveling / data-country on <body>. Fallbacks: the "Travel Home" button
+// (abroad), the flight page (flying) and the out-alert watch's own status check.
+const SESSION_KEY = 'cp_session';   // { country, start, end }
+const getSession = () => { try { return JSON.parse(lsGet(SESSION_KEY)) || null; } catch { return null; } };
+function whereNow() {
+  const b = document.body; if (!b) return null;
+  const ds = b.dataset || {}, txt = (document.title + ' ' + (b.textContent || '').slice(0, 15000));
+  const pretty = c => { c = String(c || '').replace(/[-_]/g, ' ').trim().toLowerCase(); return c === 'uk' ? 'United Kingdom' : c === 'uae' ? 'UAE' : c.replace(/\b\w/g, x => x.toUpperCase()); };
+  if (ds.traveling === 'true' || /Remaining Flight Time/i.test(txt)) return { loc: 'flying' };
+  if (ds.abroad === 'true' && ds.country && !/^torn$/i.test(ds.country)) return { loc: pretty(ds.country) };
+  if (ds.abroad === 'false' || /^torn$/i.test(ds.country || '')) return { loc: 'Torn' };
+  if (/Travel Home/.test(txt)) {
+    const hm = txt.match(new RegExp('\\b(' + Object.keys(HOSP_ADJ).join('|') + ') Hospital\\b')), pm = txt.match(/People in ([A-Z][A-Za-z ]+?) active/);
+    return { loc: hm ? HOSP_ADJ[hm[1]] : pm ? pm[1].trim() : 'abroad' };
+  }
+  try { const me = JSON.parse(lsGet('cp_hw_me') || 'null'); if (me && Date.now() - me.t < 120000) return { loc: me.loc === 'abroad' ? 'abroad' : me.loc }; } catch {}
+  return null;   // can't tell on this page
+}
+function trackSession() {
+  const w = whereNow(); if (!w) return;
+  const s0 = getSession(), now = Date.now();
+  if (w.loc === 'Torn' || w.loc === 'flying') {
+    if (s0 && !s0.end) TS.set(SESSION_KEY, { ...s0, end: now });          // left the country
+  } else if (!s0 || s0.end || (s0.country !== w.loc && w.loc !== 'abroad' && s0.country !== 'abroad')) {
+    TS.set(SESSION_KEY, { country: w.loc, start: now, end: 0 });         // landed: a new session
+  } else if (s0.country === 'abroad' && w.loc !== 'abroad') TS.set(SESSION_KEY, { ...s0, country: w.loc });
+}
+setTimeout(() => { try { trackSession(); } catch {} }, 0); setInterval(() => { try { trackSession(); } catch {} }, 30000);   // after the rest of the script has loaded
 function mugLogHTML(mugs) {
   const all = [];
   for (const id in mugs) for (const m of (mugs[id].mugs || [])) all.push({ id, name: mugs[id].name || '#' + id, a: m.a, t: m.t });
   all.sort((x, y) => y.t - x.t);
-  if (!all.length) return '<div class="cp-mug-empty">No mugs logged yet. Open an attack from the list; when it ends in a mug, it is logged here.</div>';
+  if (!all.length && !(getSession() && getSession().start)) return '<div class="cp-mug-empty">No mugs logged yet. Open an attack from the list; when it ends in a mug, it is logged here.</div>';
   const week = all.filter(m => Date.now() - m.t < 7 * 864e5);
   const total = week.reduce((s, m) => s + (m.a || 0), 0);
   const esc2 = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  return `<div class="cp-mug-sum">Last 7 days: <b>${week.length}</b> mug${week.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(total)}</b></div>` +
+  try { trackSession(); } catch {}
+  const ses = getSession();
+  let sesLine = '';
+  if (ses && ses.start) {
+    const inS = all.filter(m => m.t >= ses.start && (!ses.end || m.t <= ses.end)), sTot = inS.reduce((s, m) => s + (m.a || 0), 0);
+    const hm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+    sesLine = `<div class="cp-mug-sum">${ses.end ? 'Last session' : 'This session'} (${esc2(ses.country)}, ${ses.end ? hm(ses.start) + '–' + hm(ses.end) : 'since ' + hm(ses.start)}): <b>${inS.length}</b> mug${inS.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(sTot)}</b></div>`;
+  }
+  return sesLine + `<div class="cp-mug-sum">Last 7 days: <b>${week.length}</b> mug${week.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(total)}</b></div>` +
     all.slice(0, 12).map(m => `<div class="cp-mug-row"><a href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener">${esc2(m.name)}</a><span>${fmtMoney(m.a)}</span><span class="cp-mug-ago">${agoShort(m.t)} ago</span></div>`).join('') +
     `<button class="cp-mug-clear" type="button">Clear mug log</button>`;
 }
@@ -664,7 +701,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.12.0';
+  const VERSION = '1.12.1';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1490,6 +1527,7 @@ guard('Abroad', function () {
   }).observe(document.body, { childList: true, subtree: true });
   window.addEventListener('hashchange', () => { clearTimeout(t); t = setTimeout(ingest, 400); });
 
+  try { render(); } catch {}   // draw the panel straight away, even before the list has loaded
   ingest();
 });
 
