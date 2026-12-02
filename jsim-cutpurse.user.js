@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.10.3
+// @version      1.10.4
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.10.3';   // keep in step with @version above
+const SCRIPT_VERSION = '1.10.4';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -328,10 +328,14 @@ function xanPredict(c, nowS) {
   const last = c.hist && c.hist[c.hist.length - 1];
   if (!last) return null;
   const q = last[1], W = xanWait(c);
-  if (q === 0) {
+  // Sold out and no real restock since: still "out", even if players have sold a few back to the shop
+  const soldOut = c.emptyAt && (!c.fullAt || c.emptyAt > c.fullAt);
+  if (q === 0 || (soldOut && q < XAN_BIG)) {
     if (!c.emptyAt) return { q, note: 'out of stock (sell-out not seen yet)' };
+    // A sell-out from long ago with nothing since means readings were missed (a restock may have come and gone)
+    if (nowS - c.emptyAt > W.hi + 4 * 3600) return { q, sellback: q, note: 'restock time unknown: readings were missed, back on track after the next sell-out' };
     const at = c.emptyAt + W.mid;
-    return { q, emptyAt: c.emptyAt, restock: Math.max(at, nowS), lo: c.emptyAt + W.lo, hi: c.emptyAt + W.hi, overdue: nowS > c.emptyAt + W.hi, due: nowS >= c.emptyAt + W.lo && nowS <= c.emptyAt + W.hi, W };
+    return { q, sellback: q, emptyAt: c.emptyAt, restock: Math.max(at, nowS), lo: c.emptyAt + W.lo, hi: c.emptyAt + W.hi, overdue: nowS > c.emptyAt + W.hi, due: nowS >= c.emptyAt + W.lo && nowS <= c.emptyAt + W.hi, W };
   }
   // In stock: estimate the sell-out from the recent sell rate, then about 2 hours after that
   const since = (c.hist || []).filter(h => h[0] >= (c.fullAt || 0) && h[0] > nowS - 3 * 3600 && h[1] > 0);
@@ -427,10 +431,11 @@ function xanHTML() {
       const c = x.c[code], p = xanPredict(c, nowS) || {}, name = COUNTRY_NAMES[code] || code.toUpperCase();
       const last = c.hist && c.hist[c.hist.length - 1], age = last ? Math.max(0, Math.round((nowS - last[0]) / 60)) : null;
       let line;
-      if (p.q > 0) line = `<b class="ok">${p.q.toLocaleString('en-GB')} in stock</b>` + (p.emptySoon ? ` · sells out ~${hhmm(p.emptySoon)} · next restock ~<b>${hhmm(p.restock)}</b>` : p.note ? ` · <i>${p.note}</i>` : '');
-      else if (p.restock && p.overdue) line = `<b class="out">out</b> since ~${hhmm(p.emptyAt)} · was due ~${hhmm(p.emptyAt + p.W.mid)} · <b class="out">late</b> <i>${nowS - (p.emptyAt + p.W.hi) > 3600 ? 'shops sometimes stay empty for hours: no reliable time' : 'any minute now'}</i>`;
-      else if (p.restock) line = `<b class="out">out</b> since ~${hhmm(p.emptyAt)} · restock ~<b>${hhmm(p.restock)}</b> (${p.due ? 'due now' : inMins(p.restock, nowS)}) <span class="cp-xan-age">window ${hhmm(p.lo)}–${hhmm(p.hi)}</span>`;
-      else line = `<b class="out">out</b>${p.emptyAt ? ' since ~' + hhmm(p.emptyAt) : ''}${p.note ? ` · <i>${p.note}</i>` : ''}`;
+      const sb = p.sellback ? ` <span class="cp-xan-age">(${p.sellback} sold back by players)</span>` : '';
+      if (p.q > 0 && !('sellback' in p)) line = `<b class="ok">${p.q.toLocaleString('en-GB')} in stock</b>` + (p.emptySoon ? ` · sells out ~${hhmm(p.emptySoon)} · next restock ~<b>${hhmm(p.restock)}</b>` : p.note ? ` · <i>${p.note}</i>` : '');
+      else if (p.restock && p.overdue) line = `<b class="out">out</b>${sb} since ~${hhmm(p.emptyAt)} · was due ~${hhmm(p.emptyAt + p.W.mid)} · <b class="out">late</b> <i>${nowS - (p.emptyAt + p.W.hi) > 3600 ? 'shops sometimes stay empty for hours: no reliable time' : 'any minute now'}</i>`;
+      else if (p.restock) line = `<b class="out">out</b>${sb} since ~${hhmm(p.emptyAt)} · restock ~<b>${hhmm(p.restock)}</b> (${p.due ? 'due now' : inMins(p.restock, nowS)}) <span class="cp-xan-age">window ${hhmm(p.lo)}–${hhmm(p.hi)}</span>`;
+      else line = `<b class="out">out</b>${sb}${p.emptyAt ? ' since ~' + hhmm(p.emptyAt) : ''}${p.note ? ` · <i>${p.note}</i>` : ''}`;
       if (c.fullAt) { const ago = Math.max(0, Math.round((nowS - c.fullAt) / 60)); line += ` · <span class="cp-xan-last">last restock ${hhmm(c.fullAt)}${ago >= 24 * 60 ? ' ' + new Date(c.fullAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : ''} (${ago < 60 ? ago + 'm' : Math.floor(ago / 60) + 'h ' + (ago % 60) + 'm'} ago)</span>`; }
       else line += ' · <span class="cp-xan-last">last restock: not seen yet</span>';
       if (c.cost > 1000) { const pr = mv && mv.v ? mv.v - c.cost : null; line += ` · <span class="cp-xan-price">${short(c.cost)} each${pr != null ? ` <b class="${pr >= 0 ? 'ok' : 'out'}">(${pr >= 0 ? '+' : '-'}${short(Math.abs(pr))})</b>` : ''}</span>`; }
@@ -893,7 +898,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.10.3';
+  const VERSION = '1.10.4';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
