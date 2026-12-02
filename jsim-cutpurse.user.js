@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.11.0
+// @version      1.12.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -13,12 +13,11 @@
 // @match        https://www.torn.com/profiles.php*
 // @grant        GM_xmlhttpRequest
 // @connect      ffscouter.com
-// @connect      yata.yt
 // @run-at       document-idle
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.11.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.12.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -162,6 +161,8 @@ const TS = (() => {
   return { set, prune, get err() { return err; } };
 })();
 try { TS.prune(false); } catch {}
+// Xanax box removed (v1.12.0): clear its saved data
+try { ['cp_xan', 'cp_xan_chk', 'cp_xan_srv', 'cp_xan_mv', 'cp_xan_open', 'cp_xtab', 'cp_xtab_y'].forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem('cpfb_' + k); }); } catch {}
 
 /* =================== DONATE BUTTON (shared by both panels) =================== */
 // Opens your items (drugs) in a new tab and copies the name to paste into "Send". Nothing is sent automatically.
@@ -284,187 +285,12 @@ function kcReport(cb, asked, t0) {
 // On by default; turning it off saves API calls
 const warCheckOn = () => { try { return lsGet('cp_abwar') !== '0'; } catch { return true; } };
 
-/* =================== XANAX RESTOCK PREDICTION (shared) =================== */
-// Stock levels abroad come from YATA's free public export (players' scripts report what they see in the shops).
-// Torn doesn't publish restock times, so Cutpurse learns them: it notes when Xanax sells out and when it comes back,
-// and predicts the next restock as roughly half the sell-out time after it empties (learned from what it sees),
-// on Torn's quarter-hour restock tick. Checks at most every 2 minutes, shared across tabs.
-const XAN_KEY = 'cp_xan', XAN_ID = 206, XAN_POLL_MS = 120000;
-const XAN_SRC = 'https://raw.githubusercontent.com/JonSim28/jsim-cutpurse/data/xanax.json';   // kept up to date by the GitHub watcher
-const COUNTRY_NAMES = { mex: 'Mexico', cay: 'Cayman', can: 'Canada', haw: 'Hawaii', uni: 'UK', arg: 'Argentina', swi: 'Switzerland', jap: 'Japan', chi: 'China', uae: 'UAE', sou: 'South Africa' };
-const getXan = () => { try { return JSON.parse(lsGet(XAN_KEY)) || { c: {} }; } catch { return { c: {} }; } };
-const snapQ = t => Math.ceil(t / 900) * 900;   // next quarter hour (seconds)
-const nearQ = t => Math.round(t / 60) * 60;    // nearest minute (watcher data shows restocks don't keep to the quarter hour)
-const median = a => { const b = a.slice().sort((x, y) => x - y); return b.length ? b[Math.floor(b.length / 2)] : null; };
-// What the watcher's data shows: Xanax comes back about 2 hours after it SELLS OUT, however long the
-// sell-out took. Tiny "restocks" that vanish at once are players selling Xanax back to the shop: ignored.
-const XAN_GAP = 80 * 60;            // a comeback sooner than this after a sell-out is a sell-back, not a restock...
-const XAN_BIG = 1000;               // ...unless it's a big one
-const XAN_DEFAULT_WAIT = 120 * 60;  // until enough restocks have been seen in that country
-const pct = (a, p) => { const b = a.slice().sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.max(0, Math.round((b.length - 1) * p)))]; };
-function xanWait(c) {
-  const w = (c.waits || []).slice(-12);
-  if (w.length < 3) return { mid: XAN_DEFAULT_WAIT, lo: XAN_DEFAULT_WAIT - 12 * 60, hi: XAN_DEFAULT_WAIT + 15 * 60, n: w.length };
-  return { mid: median(w), lo: Math.min(median(w) - 5 * 60, pct(w, 0.15)), hi: Math.max(median(w) + 5 * 60, pct(w, 0.85)), n: w.length };
-}
-// One new reading for a country: spot real sell-outs and real restocks
-function xanObserve(c, t, q, cost) {
-  const prev = c.hist && c.hist.length ? c.hist[c.hist.length - 1] : null;
-  if (prev && prev[0] >= t) return;                       // already have this reading
-  c.hist = (c.hist || []).concat([[t, q]]).filter(h => t - h[0] < 72 * 3600).slice(-2500);
-  c.cost = cost;
-  if (!prev) return;
-  const mid = Math.round((prev[0] + t) / 2);
-  if (prev[1] > 0 && q === 0 && (!c.emptyAt || (c.fullAt && c.fullAt > c.emptyAt))) c.emptyAt = mid;   // sold out (a sell-back emptying again doesn't move it)
-  if (prev[1] === 0 && q > 0 && (!c.emptyAt || mid - c.emptyAt >= XAN_GAP || q >= XAN_BIG)) {         // a real restock
-    if (c.emptyAt && c.fullAt && c.emptyAt > c.fullAt) {
-      const w = mid - c.emptyAt;
-      if (w >= 30 * 60 && w <= 5 * 3600) c.waits = (c.waits || []).concat([w]).slice(-20);
-    }
-    c.fullAt = mid;
-  }
-}
-function xanPredict(c, nowS) {
-  const last = c.hist && c.hist[c.hist.length - 1];
-  if (!last) return null;
-  const q = last[1], W = xanWait(c);
-  // Sold out and no real restock since: still "out", even if players have sold a few back to the shop
-  const soldOut = c.emptyAt && (!c.fullAt || c.emptyAt > c.fullAt);
-  if (q === 0 || (soldOut && q < XAN_BIG)) {
-    if (!c.emptyAt) return { q, note: 'out of stock (sell-out not seen yet)' };
-    // A sell-out from long ago with nothing since means readings were missed (a restock may have come and gone)
-    if (nowS - c.emptyAt > W.hi + 4 * 3600) return { q, sellback: q, note: 'restock time unknown: readings were missed, back on track after the next sell-out' };
-    const at = c.emptyAt + W.mid;
-    return { q, sellback: q, emptyAt: c.emptyAt, restock: Math.max(at, nowS), lo: c.emptyAt + W.lo, hi: c.emptyAt + W.hi, overdue: nowS > c.emptyAt + W.hi, due: nowS >= c.emptyAt + W.lo && nowS <= c.emptyAt + W.hi, W };
-  }
-  // In stock: estimate the sell-out from the recent sell rate, then about 2 hours after that
-  const since = (c.hist || []).filter(h => h[0] >= (c.fullAt || 0) && h[0] > nowS - 3 * 3600 && h[1] > 0);
-  if (since.length < 3) return { q, note: 'working out the sell rate' };
-  const a = since[0], b = since[since.length - 1];
-  const rate = (a[1] - b[1]) / Math.max(1, b[0] - a[0]);   // items per second
-  if (rate <= 0) return { q, note: 'not selling right now' };
-  const empty = b[0] + b[1] / rate;
-  return { q, emptySoon: empty, restock: empty + W.mid, W };
-}
+// Fetch helper (used by Check for updates): PDA, Tampermonkey or plain fetch
 function httpGetX(url) {
   if (typeof PDA_httpGet === 'function') return PDA_httpGet(url, {});
   if (typeof GM_xmlhttpRequest === 'function') return new Promise((res, rej) => GM_xmlhttpRequest({ method: 'GET', url, timeout: 20000, onload: res, onerror: rej, ontimeout: () => rej(new Error('timeout')) }));
   return fetch(url).then(async r => ({ status: r.status, responseText: await r.text() }));
 }
-let xanBusy = false, xanErr = '';
-async function xanPoll(force) {
-  if (xanBusy) return;
-  let last = 0; try { last = +lsGet('cp_xan_chk') || 0; } catch {}
-  if (!force && Date.now() - last < XAN_POLL_MS) return;
-  xanBusy = true; TS.set('cp_xan_chk', String(Date.now()), true);
-  // 1) The round-the-clock record kept by the GitHub watcher (learns even while nobody has Torn open)
-  try {
-    let lastS = 0; try { lastS = +lsGet('cp_xan_srv') || 0; } catch {}
-    if (force || Date.now() - lastS > 5 * 60000) {
-      TS.set('cp_xan_srv', String(Date.now()), true);
-      const r = await Promise.race([httpGetX(XAN_SRC + '?t=' + Math.floor(Date.now() / 300000)), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))]);
-      const sj = JSON.parse(r && typeof r === 'object' ? (r.responseText || r.body || r.data || '') : r);
-      if (sj && sj.c) {
-        const x = getXan();
-        for (const code in sj.c) {
-          const sc = sj.c[code], mine = x.c[code] || {};
-          if (!sc || !sc.hist || !sc.hist.length) continue;
-          // Put the watcher's readings and mine together in time order and replay them, so neither side's readings are lost
-          const byT = new Map();
-          for (const h of (sc.hist || []).concat(mine.hist || [])) byT.set(h[0], h);
-          const merged = {};
-          for (const h of [...byT.values()].sort((a, b) => a[0] - b[0])) xanObserve(merged, h[0], h[1], sc.cost || mine.cost);
-          merged.seen = Math.max(sc.seen || 0, mine.seen || 0);
-          x.c[code] = merged;
-        }
-        x.srv = sj.t || 0;
-        TS.set(XAN_KEY, x);
-      }
-    }
-  } catch {}
-  // 2) Torn's market value for Xanax (your API key, at most every 15 minutes)
-  try {
-    const mv = (() => { try { return JSON.parse(lsGet('cp_xan_mv')) || null; } catch { return null; } })();
-    const k = (() => { try { return JSON.parse(lsGet('ths_key') || '""') || lsGet('tal_ffkey') || (PDA_KEY_IN.indexOf('###') === 0 ? '' : PDA_KEY_IN); } catch { return ''; } })();
-    if (k && (!mv || Date.now() - mv.t > 15 * 60000)) {
-      const r = await fetch(`https://api.torn.com/torn/${XAN_ID}?selections=items&key=${encodeURIComponent(k)}&comment=CutpurseXanax`);
-      const j = await r.json();
-      const it = j && j.items && (j.items[XAN_ID] || Object.values(j.items)[0]);
-      if (it && it.market_value) TS.set('cp_xan_mv', { v: +it.market_value, t: Date.now() });
-      else TS.set('cp_xan_mv', { v: mv ? mv.v : 0, t: Date.now(), err: j && j.error ? j.error.error : 'no price' });
-    }
-  } catch {}
-  // 3) Live stock from YATA right now
-  try {
-    const r = await httpGetX('https://yata.yt/api/v1/travel/export/');
-    const j = JSON.parse(r && typeof r === 'object' ? (r.responseText || r.body || r.data || '') : r);
-    const countries = (j && j.stocks) || j || {};
-    const x = getXan(), nowS = Math.floor(Date.now() / 1000);
-    let seen = 0;
-    for (const code in countries) {
-      const ct = countries[code] || {}, list = Array.isArray(ct.stocks) ? ct.stocks : [];
-      const it = list.find(s => +s.id === XAN_ID || /^xanax$/i.test(s.name || ''));
-      if (!it) continue;
-      seen++;
-      const c = x.c[code] = x.c[code] || {};
-      xanObserve(c, +ct.update || nowS, +it.quantity || 0, +it.cost || 0);
-      c.seen = nowS;
-    }
-    if (!seen) throw new Error('no Xanax in the stock data');
-    x.t = nowS; TS.set(XAN_KEY, x); xanErr = '';
-  } catch (e) { xanErr = 'Xanax stock: ' + (e && e.message || e); }
-  xanBusy = false;
-  try { document.querySelectorAll('.cp-xan').forEach(el => el.dispatchEvent(new Event('cp-xan-refresh'))); } catch {}
-}
-const hhmm = s => { const d = new Date(s * 1000); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-const inMins = (s, nowS) => { const m = Math.round((s - nowS) / 60); return m <= 0 ? 'now' : m < 60 ? `in ${m}m` : `in ${Math.floor(m / 60)}h ${m % 60}m`; };
-function xanHTML() {
-  let open = true; try { open = lsGet('cp_xan_open') !== '0'; } catch {}
-  const x = getXan(), nowS = Math.floor(Date.now() / 1000);
-  const codes = Object.keys(x.c).sort((a, b) => (COUNTRY_NAMES[a] || a).localeCompare(COUNTRY_NAMES[b] || b));
-  let body = '';
-  const mv = (() => { try { return JSON.parse(lsGet('cp_xan_mv')) || null; } catch { return null; } })();
-  const money = n => '$' + Math.round(n).toLocaleString('en-GB');
-  const short = n => Math.abs(n) >= 1e6 ? '$' + (n / 1e6).toFixed(2) + 'm' : '$' + Math.round(n / 1000) + 'k';
-  if (open) {
-    body = (mv && mv.v ? `<div class="cp-xan-row"><span class="cp-xan-c">Torn price</span><span><b>${money(mv.v)}</b> market value<span class="cp-xan-age"> · ${Math.max(0, Math.round((Date.now() - mv.t) / 60000)) < 1 ? 'just now' : Math.round((Date.now() - mv.t) / 60000) + 'm ago'}</span></span></div>` : '') + codes.map(code => {
-      const c = x.c[code], p = xanPredict(c, nowS) || {}, name = COUNTRY_NAMES[code] || code.toUpperCase();
-      const last = c.hist && c.hist[c.hist.length - 1], age = last ? Math.max(0, Math.round((nowS - last[0]) / 60)) : null;
-      let line;
-      const sb = p.sellback ? ` <span class="cp-xan-age">(${p.sellback} sold back by players)</span>` : '';
-      // Stock only: the restock predictor has been removed
-      if (p.q > 0 && !('sellback' in p)) line = `<b class="ok">${p.q.toLocaleString('en-GB')} in stock</b>`;
-      else line = `<b class="out">out</b>${sb}${p.emptyAt && nowS - p.emptyAt < 12 * 3600 ? ' since ~' + hhmm(p.emptyAt) : ''}`;
-      if (c.fullAt) { const ago = Math.max(0, Math.round((nowS - c.fullAt) / 60)); line += ` · <span class="cp-xan-last">last restock ${hhmm(c.fullAt)}${ago >= 24 * 60 ? ' ' + new Date(c.fullAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : ''} (${ago < 60 ? ago + 'm' : Math.floor(ago / 60) + 'h ' + (ago % 60) + 'm'} ago)</span>`; }
-      else line += ' · <span class="cp-xan-last">last restock: not seen yet</span>';
-      if (c.cost > 1000) { const pr = mv && mv.v ? mv.v - c.cost : null; line += ` · <span class="cp-xan-price">${short(c.cost)} each${pr != null ? ` <b class="${pr >= 0 ? 'ok' : 'out'}">(${pr >= 0 ? '+' : '-'}${short(Math.abs(pr))})</b>` : ''}</span>`; }
-      return `<div class="cp-xan-row"><span class="cp-xan-c">${name}</span><span>${line}<span class="cp-xan-age">${age == null ? '' : ' · data ' + (age < 1 ? 'just now' : age + 'm old')}</span></span></div>`;
-    }).join('') || '<div class="cp-xan-row"><i>Loading stock from YATA&hellip;</i></div>';
-    if (xanErr) body += `<div class="cp-xan-row err">${xanErr.replace(/[<>&]/g, '')}</div>`;
-    const srvAge = x.srv ? Math.round((nowS - x.srv) / 60) : null;
-    body += `<div class="cp-xan-row cp-xan-note">Live shop stock from YATA, plus the J_Sim stock watcher's record of restocks.</div>`;
-  }
-  return `<div class="cp-xan-head" role="button" tabindex="0">${open ? '&#9662;' : '&#9656;'} &#128138; Xanax stock &amp; price</div>${body}`;
-}
-function mountXan(el) {
-  if (!el) return;
-  const draw = () => { try { el.innerHTML = xanHTML(); } catch {} };
-  el.addEventListener('click', e => { if (!e.target.closest('.cp-xan-head')) return; let open = true; try { open = lsGet('cp_xan_open') !== '0'; } catch {} TS.set('cp_xan_open', open ? '0' : '1', true); draw(); });
-  el.addEventListener('cp-xan-refresh', draw);
-  window.addEventListener('storage', e => { if (e.key === XAN_KEY) draw(); });
-  draw(); xanPoll();
-  setInterval(() => { xanPoll(); draw(); }, 30000);
-}
-const XAN_CSS = `.cp-xan{flex:none;border-bottom:1px solid #333;background:#1a2421;font:12px Arial;color:#ccc}
-.cp-xan-head{padding:5px 9px;font:700 11px Arial;letter-spacing:.4px;text-transform:uppercase;color:#c6f6d5;cursor:pointer;user-select:none}
-.cp-xan-row{display:flex;gap:8px;padding:3px 9px;border-top:1px solid #26302c;line-height:1.35}
-.cp-xan-c{flex:0 0 78px;color:#fff;font-weight:700}
-.cp-xan .ok{color:#9ae6b4}.cp-xan .out{color:#feb2b2}
-.cp-xan-age{color:#888}.cp-xan i{color:#aaa}
-.cp-xan-note{color:#888;font-size:11px;display:block}
-.cp-xan .err{color:#f56565}
-.cp-xan-price{color:#fbd38d}
-.cp-xan-last{color:#90cdf4}`;
 
 /* =================== CHECK FOR UPDATES (Settings) =================== */
 // Fetches the latest copy from GitHub now and hands it to the loader's cache, so a reload starts it
@@ -616,7 +442,7 @@ guard('ChatFront', function () {
   const lift = () => {
     try {
       document.querySelectorAll('[id*="chat" i], [class*="chat" i]').forEach(el => {
-        if (el.closest('#tal, #ths, #cpk, #cp-xpop')) return;
+        if (el.closest('#tal, #ths, #cpk')) return;
         const cs = getComputedStyle(el);
         if (cs.position !== 'fixed' && cs.position !== 'sticky') return;
         if ((parseInt(cs.zIndex, 10) || 0) < 99995) el.style.setProperty('z-index', '99995', 'important');
@@ -624,64 +450,6 @@ guard('ChatFront', function () {
     } catch {}
   };
   lift(); setInterval(lift, 2000);
-});
-
-/* =================== XANAX TAB (left edge, every page) =================== */
-// A small pill tab on the left edge; tap it to open the Xanax restock predictions from any Torn page
-guard('XanaxTab', function () {
-  if (document.getElementById('cp-xtab')) return;
-  const st = document.createElement('style');
-  st.textContent = `#cp-xtab{position:fixed;left:0;top:42%;z-index:99990;width:34px;height:44px;border:0;border-radius:0 10px 10px 0;background:#0a3d2c;color:#fff;font:20px Arial;line-height:44px;padding:0;text-align:center;box-shadow:2px 2px 8px #0008;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
-  #cp-xtab.drag{cursor:grabbing;opacity:.85}
-  #cp-xtab.on{background:#006a4e}
-  #cp-xtab:focus-visible{outline:3px solid #e2c169;outline-offset:2px}
-  #cp-xpop{position:fixed;left:40px;top:calc(42% - 40px);z-index:99991;width:min(360px,calc(100vw - 52px));max-height:60vh;overflow-y:auto;display:none;flex-direction:column;background:#1f1f1f;border:1px solid #0a3d2c;border-radius:8px;box-shadow:0 4px 14px #000a;font:12px Arial;color:#ddd}
-  #cp-xpop.on{display:flex}
-  #cp-xpop .cp-xclose{position:absolute;right:6px;top:4px;border:0;background:none;color:#ccc;font:700 16px Arial;cursor:pointer;padding:2px 6px}
-  ${XAN_CSS}`;
-  document.head.appendChild(st);
-  const tab = Object.assign(document.createElement('button'), { id: 'cp-xtab', type: 'button', title: 'Xanax restock predictions (Cutpurse)', innerHTML: '&#128138;' });
-  tab.setAttribute('aria-label', 'Xanax restock predictions');
-  const pop = Object.assign(document.createElement('div'), { id: 'cp-xpop' });
-  pop.innerHTML = '<button class="cp-xclose" type="button" aria-label="Close">&times;</button><div class="cp-xan" id="cp-xpop-xan"></div>';
-  document.body.append(tab, pop);
-  let mounted = false;
-  const setOpen = on => {
-    pop.classList.toggle('on', on); tab.classList.toggle('on', on);
-    TS.set('cp_xtab', on ? '1' : '0', true);
-    if (on && !mounted) { mounted = true; try { localStorage.setItem('cp_xan_open', '1'); } catch {} mountXan(pop.querySelector('#cp-xpop-xan')); xanPoll(); }
-  };
-  // Drag the tab up and down the left edge; a short tap still opens it. The spot is remembered.
-  const placeAt = y => {
-    const max = window.innerHeight - 44 - 8;
-    y = Math.max(8, Math.min(max, y));
-    tab.style.top = y + 'px';
-    const popH = pop.offsetHeight || 240;
-    pop.style.top = Math.max(8, Math.min(window.innerHeight - popH - 8, y - 40)) + 'px';
-    return y;
-  };
-  let saved = NaN; try { saved = parseFloat(lsGet('cp_xtab_y')); } catch {}
-  let tabY = placeAt(isNaN(saved) ? window.innerHeight * 0.42 : saved * window.innerHeight);
-  window.addEventListener('resize', () => { tabY = placeAt(tabY); });
-  let drag = null, moved = false;
-  tab.addEventListener('pointerdown', e => { drag = { y0: e.clientY, t0: tabY }; moved = false; try { tab.setPointerCapture(e.pointerId); } catch {} });
-  tab.addEventListener('pointermove', e => {
-    if (!drag) return;
-    const dy = e.clientY - drag.y0;
-    if (!moved && Math.abs(dy) < 6) return;   // small wobble = still a tap
-    moved = true; tab.classList.add('drag');
-    tabY = placeAt(drag.t0 + dy);
-  });
-  const endDrag = () => {
-    if (!drag) return;
-    drag = null; tab.classList.remove('drag');
-    if (moved) TS.set('cp_xtab_y', (tabY / window.innerHeight).toFixed(4), true);
-  };
-  tab.addEventListener('pointerup', endDrag);
-  tab.addEventListener('pointercancel', endDrag);
-  tab.onclick = e => { if (moved) { moved = false; e.preventDefault(); return; } setOpen(!pop.classList.contains('on')); tabY = placeAt(tabY); };
-  pop.querySelector('.cp-xclose').onclick = () => setOpen(false);
-  if (lsGet('cp_xtab') === '1') setOpen(true);   // stays open across pages if you left it open
 });
 
 /* =================== SELF-HOSP WATCH (every Torn page) =================== */
@@ -896,7 +664,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.11.0';
+  const VERSION = '1.12.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1464,7 +1232,6 @@ guard('Abroad', function () {
   ${DONATE_CSS}
   ${BRAND_CSS}
   ${SETTINGS_CSS}
-  ${XAN_CSS}
   #tal .err{color:#f56565}
   #tal .drug{color:#d6bcfa}
   #tal .sec.selfh{position:sticky;top:0;z-index:1;padding:6px 9px;font:700 11px Arial;letter-spacing:.4px;text-transform:uppercase;display:flex;justify-content:space-between;background:#4a3b12;color:#fbd38d;border-bottom:1px solid #b7791f}
@@ -1487,7 +1254,7 @@ guard('Abroad', function () {
   const btn = Object.assign(document.createElement('button'), { id: 'tal-next' });
   const toggle = Object.assign(document.createElement('button'), { id: 'tal-toggle' });
   const panel = Object.assign(document.createElement('div'), { id: 'tal' });
-  panel.innerHTML = `${brandHTML('Catch the cash before it&#39;s banked')}<header><b id="tal-title"></b><button class="cp-gear" id="tal-gear" type="button" aria-expanded="false">&#9881; Settings</button></header><div class="cp-xan" id="tal-xan"></div>
+  panel.innerHTML = `${brandHTML('Catch the cash before it&#39;s banked')}<header><b id="tal-title"></b><button class="cp-gear" id="tal-gear" type="button" aria-expanded="false">&#9881; Settings</button></header>
                      <div class="cp-set" id="tal-set">
                        <div class="cp-row"><span class="cp-lbl">Max FF</span><label class="ffmax"><input id="tal-ffmax" type="number" inputmode="decimal" step="0.1" min="0" placeholder="off" aria-label="Max FF"></label><span class="cp-hint">hide anyone above this</span></div>
                        <div class="cp-row" id="tal-rehabrow"><span class="cp-lbl">Min rehabs</span><label class="ffmax"><input id="tal-minrehab" type="number" inputmode="numeric" step="1" min="0" placeholder="off" aria-label="Minimum rehabs"></label><span class="cp-hint">Switzerland only</span></div>
@@ -1513,7 +1280,6 @@ guard('Abroad', function () {
   const setOpen = on => { setBox.classList.toggle('on', on); gear.classList.toggle('on', on); gear.setAttribute('aria-expanded', on ? 'true' : 'false'); render(); };
   gear.onclick = () => setOpen(!setBox.classList.contains('on'));
   wireMugClear(panel.querySelector('#tal-mugs'), () => render());
-  mountXan(panel.querySelector('#tal-xan'));
   wireUpdate(panel.querySelector('#tal-upd'));
   wireStorage(panel.querySelector('#tal-store'), () => { ffCache = {}; drugs = {}; abHosp = {}; render(); queueFF(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { try { render(); } catch {} } });
@@ -2532,7 +2298,6 @@ guard('Hospital', function () {
   ${DONATE_CSS}
   ${BRAND_CSS}
   ${SETTINGS_CSS}
-  ${XAN_CSS}
   #ths .err{color:#f56565}
   `;
   document.head.appendChild(style);
@@ -2541,7 +2306,7 @@ guard('Hospital', function () {
   const toggle = Object.assign(document.createElement('button'), { id: 'ths-toggle' });
   const panel = Object.assign(document.createElement('div'), { id: 'ths' });
   panel.innerHTML = `
-    ${brandHTML('Catch the cash before it&#39;s banked')}<header><b id="ths-title"></b><button class="cp-gear" id="ths-gear" type="button" aria-expanded="false">&#9881; Settings</button></header><div class="cp-xan" id="ths-xan"></div>
+    ${brandHTML('Catch the cash before it&#39;s banked')}<header><b id="ths-title"></b><button class="cp-gear" id="ths-gear" type="button" aria-expanded="false">&#9881; Settings</button></header>
     <div class="cp-set" id="ths-set">
       <div class="cp-row"><span class="cp-lbl">Max FF</span><label class="ffmax"><input id="ths-ffmax" type="number" inputmode="decimal" step="0.1" min="0" placeholder="off" aria-label="Max FF"></label><span class="cp-hint">hide anyone above this</span></div>
       <div class="cp-row"><span class="cp-lbl">Ranked war</span><button id="ths-rw" type="button"></button></div>
@@ -2572,7 +2337,6 @@ guard('Hospital', function () {
   const setOpen = on => { setBox.classList.toggle('on', on); gear.classList.toggle('on', on); gear.setAttribute('aria-expanded', on ? 'true' : 'false'); render(); };
   gear.onclick = () => setOpen(!setBox.classList.contains('on'));
   wireMugClear($('ths-mugs'), () => render());
-  mountXan($('ths-xan'));
   wireUpdate($('ths-upd'));
   wireStorage($('ths-store'), () => { ffCache = {}; baz = {}; wars = {}; render(); queueBazaars(); queueFF(); });
   $('ths-key').value = apiKey;
