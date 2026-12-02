@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.10.2
+// @version      1.10.3
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.10.2';   // keep in step with @version above
+const SCRIPT_VERSION = '1.10.3';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -438,6 +438,7 @@ function xanHTML() {
     }).join('') || '<div class="cp-xan-row"><i>Loading stock from YATA&hellip;</i></div>';
     if (xanErr) body += `<div class="cp-xan-row err">${xanErr.replace(/[<>&]/g, '')}</div>`;
     const srvAge = x.srv ? Math.round((nowS - x.srv) / 60) : null;
+    if (srvAge != null && srvAge > 30) body += `<div class="cp-xan-row err">The J_Sim stock watcher hasn't reported for ${srvAge >= 120 ? Math.round(srvAge / 60) + ' hours' : srvAge + ' minutes'}: predictions are based only on what this phone has seen and may be wrong.</div>`;
     body += `<div class="cp-xan-row cp-xan-note">Predictions, not Torn data: Xanax comes back about 2 hours after it sells out (each country's own wait is learned). Learned around the clock by the J_Sim stock watcher${srvAge == null ? '' : ` (last check ${srvAge < 1 ? 'just now' : srvAge + 'm ago'})`}, plus what you see live.</div>`;
   }
   return `<div class="cp-xan-head" role="button" tabindex="0">${open ? '&#9662;' : '&#9656;'} &#128138; Xanax restock &amp; price</div>${body}`;
@@ -892,7 +893,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.10.2';
+  const VERSION = '1.10.3';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps

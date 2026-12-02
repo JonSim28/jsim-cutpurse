@@ -3,6 +3,9 @@
 // Same rules as the script: Xanax comes back about 2 hours after it sells out, however long the sell-out
 // took. A comeback sooner than 80 minutes after a sell-out (and under 1,000) is a player selling Xanax
 // back to the shop, not a restock. Each country's own wait is learned from the restocks seen.
+const fs = require('fs');
+const FILE = process.argv[2] || 'xanax.json';
+const XAN_ID = 206;   // Xanax
 const XAN_GAP = 80 * 60, XAN_BIG = 1000;
 
 // Work out sell-outs, restocks and waits from the whole record (so a rule change applies to old readings too)
@@ -48,6 +51,7 @@ function observe(c, t, q, cost) {
     c.seen = now;
   }
   if (!seen) throw new Error('no Xanax found in the YATA export');
+  for (const code in data.c) rebuild(data.c[code]);   // every country, so a rule change applies everywhere at once
   data.t = now; data.v = 1;
   fs.writeFileSync(FILE, JSON.stringify(data));
   console.log(`countries with Xanax: ${seen}, new readings: ${changed}`);
