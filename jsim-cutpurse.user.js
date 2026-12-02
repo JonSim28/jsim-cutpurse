@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.10.4
+// @version      1.11.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -18,7 +18,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.10.4';   // keep in step with @version above
+const SCRIPT_VERSION = '1.11.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -432,10 +432,9 @@ function xanHTML() {
       const last = c.hist && c.hist[c.hist.length - 1], age = last ? Math.max(0, Math.round((nowS - last[0]) / 60)) : null;
       let line;
       const sb = p.sellback ? ` <span class="cp-xan-age">(${p.sellback} sold back by players)</span>` : '';
-      if (p.q > 0 && !('sellback' in p)) line = `<b class="ok">${p.q.toLocaleString('en-GB')} in stock</b>` + (p.emptySoon ? ` · sells out ~${hhmm(p.emptySoon)} · next restock ~<b>${hhmm(p.restock)}</b>` : p.note ? ` · <i>${p.note}</i>` : '');
-      else if (p.restock && p.overdue) line = `<b class="out">out</b>${sb} since ~${hhmm(p.emptyAt)} · was due ~${hhmm(p.emptyAt + p.W.mid)} · <b class="out">late</b> <i>${nowS - (p.emptyAt + p.W.hi) > 3600 ? 'shops sometimes stay empty for hours: no reliable time' : 'any minute now'}</i>`;
-      else if (p.restock) line = `<b class="out">out</b>${sb} since ~${hhmm(p.emptyAt)} · restock ~<b>${hhmm(p.restock)}</b> (${p.due ? 'due now' : inMins(p.restock, nowS)}) <span class="cp-xan-age">window ${hhmm(p.lo)}–${hhmm(p.hi)}</span>`;
-      else line = `<b class="out">out</b>${sb}${p.emptyAt ? ' since ~' + hhmm(p.emptyAt) : ''}${p.note ? ` · <i>${p.note}</i>` : ''}`;
+      // Stock only: the restock predictor has been removed
+      if (p.q > 0 && !('sellback' in p)) line = `<b class="ok">${p.q.toLocaleString('en-GB')} in stock</b>`;
+      else line = `<b class="out">out</b>${sb}${p.emptyAt && nowS - p.emptyAt < 12 * 3600 ? ' since ~' + hhmm(p.emptyAt) : ''}`;
       if (c.fullAt) { const ago = Math.max(0, Math.round((nowS - c.fullAt) / 60)); line += ` · <span class="cp-xan-last">last restock ${hhmm(c.fullAt)}${ago >= 24 * 60 ? ' ' + new Date(c.fullAt * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : ''} (${ago < 60 ? ago + 'm' : Math.floor(ago / 60) + 'h ' + (ago % 60) + 'm'} ago)</span>`; }
       else line += ' · <span class="cp-xan-last">last restock: not seen yet</span>';
       if (c.cost > 1000) { const pr = mv && mv.v ? mv.v - c.cost : null; line += ` · <span class="cp-xan-price">${short(c.cost)} each${pr != null ? ` <b class="${pr >= 0 ? 'ok' : 'out'}">(${pr >= 0 ? '+' : '-'}${short(Math.abs(pr))})</b>` : ''}</span>`; }
@@ -443,10 +442,9 @@ function xanHTML() {
     }).join('') || '<div class="cp-xan-row"><i>Loading stock from YATA&hellip;</i></div>';
     if (xanErr) body += `<div class="cp-xan-row err">${xanErr.replace(/[<>&]/g, '')}</div>`;
     const srvAge = x.srv ? Math.round((nowS - x.srv) / 60) : null;
-    if (srvAge != null && srvAge > 30) body += `<div class="cp-xan-row err">The J_Sim stock watcher hasn't reported for ${srvAge >= 120 ? Math.round(srvAge / 60) + ' hours' : srvAge + ' minutes'}: predictions are based only on what this phone has seen and may be wrong.</div>`;
-    body += `<div class="cp-xan-row cp-xan-note">Predictions, not Torn data: Xanax comes back about 2 hours after it sells out (each country's own wait is learned). Learned around the clock by the J_Sim stock watcher${srvAge == null ? '' : ` (last check ${srvAge < 1 ? 'just now' : srvAge + 'm ago'})`}, plus what you see live.</div>`;
+    body += `<div class="cp-xan-row cp-xan-note">Live shop stock from YATA, plus the J_Sim stock watcher's record of restocks.</div>`;
   }
-  return `<div class="cp-xan-head" role="button" tabindex="0">${open ? '&#9662;' : '&#9656;'} &#128138; Xanax restock &amp; price</div>${body}`;
+  return `<div class="cp-xan-head" role="button" tabindex="0">${open ? '&#9662;' : '&#9656;'} &#128138; Xanax stock &amp; price</div>${body}`;
 }
 function mountXan(el) {
   if (!el) return;
@@ -898,7 +896,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.10.4';
+  const VERSION = '1.11.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
