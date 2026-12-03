@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.12.1
+// @version      1.13.1
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.12.1';   // keep in step with @version above
+const SCRIPT_VERSION = '1.13.1';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -411,6 +411,62 @@ function wireMugClear(container, after) {
   });
 }
 
+/* =================== KNOWN MUGGERS (shared) =================== */
+// Players seen on the attack page while you're on it (other attackers on the same target).
+// Their whereabouts are checked from their Torn profile about once an hour each (one call a minute at most).
+const MUGGER_KEY = 'cp_muggers';   // key -> { id, name, n, first, last, st: { state, desc, t } }
+const getMuggers = () => { try { return JSON.parse(lsGet(MUGGER_KEY)) || {}; } catch { return {}; } };
+function cpKey() { try { return JSON.parse(lsGet('ths_key') || '""') || lsGet('tal_ffkey') || (PDA_KEY_IN.indexOf('###') === 0 ? '' : PDA_KEY_IN); } catch { return ''; } }
+const getMe = () => { try { return JSON.parse(lsGet('cp_me')) || null; } catch { return null; } };
+async function loadMe() {
+  const me = getMe(); if (me && Date.now() - me.t < 864e5) return me;
+  const k = cpKey(); if (!k) return me;
+  try { const j = await (await fetch(`https://api.torn.com/user/?selections=basic&key=${encodeURIComponent(k)}&comment=CutpurseMe`)).json(); if (j && j.player_id) { const v = { id: +j.player_id, name: j.name || '', t: Date.now() }; TS.set('cp_me', v); return v; } } catch {}
+  return me;
+}
+function addMugger(id, name, why) {
+  if (!id && !name) return;
+  const me = getMe(); if (me && ((id && +id === me.id) || (name && me.name && name.toLowerCase() === me.name.toLowerCase()))) return;
+  if (!id && name) { const k = getNames()[name.toLowerCase()]; if (k) id = k.id; }
+  const all = getMuggers(), key = id ? String(id) : 'n:' + name.toLowerCase(), now = Date.now();
+  // a name-only entry becomes an ID entry once we learn the ID
+  if (id && name && all['n:' + name.toLowerCase()]) { const old = all['n:' + name.toLowerCase()]; delete all['n:' + name.toLowerCase()]; all[key] = { ...old, ...(all[key] || {}), id: +id }; }
+  const m = all[key] || { id: id ? +id : 0, name: name || '#' + id, n: 0, first: now, last: 0 };
+  if (name) m.name = name;
+  if (now - (m.last || 0) > 10 * 60000) m.n = (m.n || 0) + 1;   // one sighting per 10 minutes
+  m.last = now; m.why = why || m.why;
+  all[key] = m; TS.set(MUGGER_KEY, all);
+}
+// Where they are, from a Torn status: "In Japan", "Traveling to Japan", "Returning to Torn from Japan", "Okay" (in Torn)...
+function muggerPlace(m) {
+  const st = m.st; if (!st) return { text: m.id ? 'not checked yet' : 'no ID yet', where: '' };
+  const d = String(st.desc || ''), ago = agoShort(st.t);
+  if (st.state === 'Abroad') return { text: d + ' · ' + ago + ' ago', where: d.replace(/^In /, '') };
+  if (st.state === 'Traveling') { const to = (d.match(/Traveling to (.+)$/) || [])[1]; return { text: d + ' · ' + ago + ' ago', where: to ? to : '', flying: true }; }
+  if (st.state === 'Hospital' && /hospital/i.test(d) && !/^In hospital/i.test(d)) return { text: d + ' · ' + ago + ' ago', where: '' };
+  return { text: (st.state === 'Okay' ? 'In Torn' : d || st.state) + ' · ' + ago + ' ago', where: 'Torn' };
+}
+function muggersHTML(here) {
+  const all = Object.entries(getMuggers()).sort((a, b) => b[1].last - a[1].last);
+  const esc2 = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  if (!all.length) return '<div class="cp-mug-empty">None yet. Anyone else seen on the attack page while you are on it is added here.</div>';
+  return all.slice(0, 40).map(([k, m]) => {
+    const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
+    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${esc2(m.name)}</a>${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago</span></div>`;
+  }).join('') + '<button class="cp-mg-clear" type="button">Clear muggers list</button>';
+}
+function wireMuggers(container, after) {
+  container.addEventListener('click', e => {
+    const d = e.target.closest('.cp-mg-del');
+    if (d) { const all = getMuggers(); delete all[d.dataset.k]; TS.set(MUGGER_KEY, all); after(); return; }
+    if (e.target.closest('.cp-mg-clear')) { lsDel(MUGGER_KEY); after(); }
+  });
+}
+// Known muggers in a country (for the warning line on the People page)
+function muggersIn(country) {
+  return Object.values(getMuggers()).filter(m => { const pl = muggerPlace(m); return pl.where && pl.where.toLowerCase() === String(country).toLowerCase(); });
+}
+
 /* =================== SETTINGS MENU STYLES (shared) =================== */
 const SETTINGS_CSS = `.cp-gear{background:#2d3b35!important;color:#e6f2ec!important;border:0;border-radius:4px;padding:4px 9px!important;font:700 11px Arial!important}
 .cp-gear.on{background:#006a4e!important}
@@ -688,6 +744,32 @@ guard('HospWatch', function () {
   setInterval(() => { tick().catch(() => {}); }, 250);
 });
 
+/* =================== KNOWN MUGGERS: WHEREABOUTS (every Torn page) =================== */
+// Checks each known mugger's Torn status about once an hour; at most one call a minute, in one tab at a time.
+guard('MuggerWatch', function () {
+  const TAB = (() => { try { return sessionStorage.getItem('cp_hw_tab') || ''; } catch { return ''; } })() || Math.random().toString(36).slice(2);
+  let pause = 0;
+  async function tick() {
+    if (document.hidden || Date.now() < pause) return;
+    const k = cpKey(); if (!k) return;
+    const all = getMuggers();
+    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || Date.now() - m.st.t > 3600e3)).sort((a, b) => ((a[1].st || {}).t || 0) - ((b[1].st || {}).t || 0));
+    if (!due.length) return;
+    let l = null; try { l = JSON.parse(lsGet('cp_mg_lease') || 'null'); } catch {}
+    if (l && l.tab !== TAB && Date.now() - l.t < 90000) return;
+    TS.set('cp_mg_lease', { tab: TAB, t: Date.now() });
+    const [key, m] = due[0];
+    try {
+      const j = await (await fetch(`https://api.torn.com/user/${m.id}?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseMuggers`)).json();
+      if (j.error) { pause = Date.now() + (j.error.code === 5 ? 120000 : 600000); return; }
+      const st = j.status || {}, now2 = getMuggers();
+      if (now2[key]) { now2[key].st = { state: st.state || '', desc: String(st.description || '').slice(0, 80), t: Date.now() }; if (j.name) now2[key].name = j.name; TS.set(MUGGER_KEY, now2); }
+    } catch {}
+  }
+  setTimeout(() => tick(), 5000);
+  setInterval(() => tick(), 60000);
+});
+
 /* =================== ABROAD PEOPLE PAGE =================== */
 guard('Abroad', function () {
   'use strict';
@@ -701,7 +783,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.12.1';
+  const VERSION = '1.13.1';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1301,6 +1383,8 @@ guard('Abroad', function () {
                        <div class="keyrow" id="tal-keyrow"><input id="tal-key" type="password" autocomplete="off" placeholder="API key registered at ffscouter.com"><button id="tal-keysave" type="button">Save</button></div>
                        <div class="cp-row"><span class="cp-lbl">List</span><button id="tal-reset" type="button">Reset list</button></div>
                        <div class="cp-row"><span class="cp-lbl">Hospital</span><button id="tal-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">stops out alerts</span></div>
+                       <div class="cp-h">Known muggers</div>
+                       <div id="tal-mg"></div>
                        <div class="cp-h">Mug log</div>
                        <div id="tal-mugs"></div>
                        <div id="tal-upd">${updateHTML()}</div>
@@ -1317,6 +1401,7 @@ guard('Abroad', function () {
   const setOpen = on => { setBox.classList.toggle('on', on); gear.classList.toggle('on', on); gear.setAttribute('aria-expanded', on ? 'true' : 'false'); render(); };
   gear.onclick = () => setOpen(!setBox.classList.contains('on'));
   wireMugClear(panel.querySelector('#tal-mugs'), () => render());
+  wireMuggers(panel.querySelector('#tal-mg'), () => render());
   wireUpdate(panel.querySelector('#tal-upd'));
   wireStorage(panel.querySelector('#tal-store'), () => { ffCache = {}; drugs = {}; abHosp = {}; render(); queueFF(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { try { render(); } catch {} } });
@@ -1382,7 +1467,7 @@ guard('Abroad', function () {
     panel.querySelector('#tal-war').textContent = warCheckOn() ? 'On' : 'Off';
     try { warsA = JSON.parse(lsGet('ths_wars')) || warsA; } catch {}
     const mugs = getMugs();
-    if (setBox.classList.contains('on')) { panel.querySelector('#tal-mugs').innerHTML = mugLogHTML(mugs); panel.querySelector('#tal-store').innerHTML = storageHTML(); }
+    if (setBox.classList.contains('on')) { panel.querySelector('#tal-mugs').innerHTML = mugLogHTML(mugs); panel.querySelector('#tal-store').innerHTML = storageHTML(); panel.querySelector('#tal-mg').innerHTML = muggersHTML(state.country); }
     modeBtn.textContent = watchMode() ? 'Mode: Page 1' : 'Mode: All pages';
     toggle.textContent = state.open ? 'Hide list' : 'Show list';
     panel.style.display = state.open ? 'flex' : 'none';
@@ -1407,6 +1492,7 @@ guard('Abroad', function () {
     })).sort((a, b) => (b.isNew - a.isNew) || (b.isNew ? b.firstSeen - a.firstSeen : 0) || (+b.level || 0) - (+a.level || 0));
 
     const newCount = list.filter(p => p.isNew).length;
+    const mgHere = state.country ? muggersIn(state.country) : [];
     panel.querySelector('#tal-title').textContent = `${state.country || 'Abroad'} · ${list.length} people${newCount ? ` · ${newCount} new` : ''}`;
     const ffTag = id => {
       if (!ffKey) return '';
@@ -1496,6 +1582,7 @@ guard('Abroad', function () {
       html += `<div class="gap"></div><div class="sec rest"><span>Everyone else</span><span>${rest.length}</span></div>`;
       html += rest.length ? rest.map(row).join('') : '<div class="empty">Nobody else here.</div>';
     }
+    if (mgHere.length) html = `<div class="landed miss" style="background:#4a2a10;font-weight:700">&#9888; Known mugger${mgHere.length === 1 ? '' : 's'} here: ${mgHere.slice(0, 5).map(m => esc(m.name)).join(', ')}${mgHere.length > 5 ? ' +' + (mgHere.length - 5) : ''}</div>` + html;
     if (searching) {
       html = `<div class="landed">🛬 ${state.pending} just landed · ${state.search.lo === state.search.hi ? 'on page ' + state.search.lo : 'somewhere in pages ' + state.search.lo + '–' + state.search.hi} · tap <b>Find</b></div>` + html;
     } else if (state.searchNote) {
@@ -1593,10 +1680,40 @@ guard('Bazaar', function () {
 
 /* =================== ATTACK PAGE (logs your mugs) =================== */
 guard('Attack', function () {
-  // Attack pages can be loader.php?sid=attack or page.php?sid=attack
+  // Attack pages can be loader.php?sid=attack or page.php?sid=attack; the attack log is loader.php?sid=attackLog
   if (!/(loader|page)\.php/.test(location.pathname) || !/sid=attack/i.test(location.search + location.hash)) return;
+  const isLog = /sid=attackLog/i.test(location.search + location.hash);
   const id = +((location.search + location.hash).match(/user2ID=(\d+)/i) || [])[1];
-  if (!id) return;
+  if (!id && !isLog) return;
+  // ---- Known muggers: anyone else fighting the same target ----
+  // Torn's log lines: "X initiated an attack against T", "X joined the fight against T", "X mugged T for $..."
+  loadMe();
+  const ATTACKER = /^([A-Za-z0-9_-]{2,20})\s+(initiated an attack against|joined the fight against|mugged|hospitali[sz]ed|arrested|attacked)\s+([A-Za-z0-9_-]{2,20})/i;
+  function spotOthers() {
+    try {
+      const me = getMe(), root = document.querySelector('#mainContainer, .content-wrapper, [class*="coreWrap"]') || document.body;
+      const targets = new Set(), seen = [];
+      root.querySelectorAll('li, div, p, span').forEach(el => {
+        if (el.querySelector('li')) return;                            // the smallest element that holds one log line
+        const t = (el.textContent || '').replace(/\s+/g, ' ').trim(); if (t.length > 220) return;
+        const m = t.match(ATTACKER); if (!m) return;
+        targets.add(m[3].toLowerCase());
+        const link = [...el.querySelectorAll('a[href*="XID="]')].find(a => a.textContent.trim().toLowerCase() === m[1].toLowerCase());
+        const pid = link ? +((link.getAttribute('href') || '').match(/XID=(\d+)/i) || [])[1] : 0;
+        seen.push([pid, m[1]]);
+      });
+      for (const [pid, nm] of seen) {
+        if (/^you$/i.test(nm) || targets.has(nm.toLowerCase()) || (id && pid === id)) continue;   // never the target
+        if (me && (pid === me.id || (me.name && nm.toLowerCase() === me.name.toLowerCase()))) continue;   // never you
+        addMugger(pid, nm, isLog ? 'attack log' : 'attack page');
+      }
+    } catch {}
+  }
+  let spotT; const spotObs = new MutationObserver(() => { clearTimeout(spotT); spotT = setTimeout(spotOthers, 500); });
+  spotObs.observe(document.body, { childList: true, subtree: true, characterData: true });
+  setTimeout(() => spotObs.disconnect(), 15 * 60000);
+  setTimeout(spotOthers, 1500);
+  if (isLog) return;   // the mug log below is only for the live attack page
   const PATTERNS = [
     /you\s+mugged\s+(.+?)\s+and\s+(?:stole|took|received|got|gained)\s+\$\s?([\d,]+)/i,
     /mugged\s+(.+?)\s+(?:and|for)\s+\$\s?([\d,]+)/i,
@@ -2359,6 +2476,8 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl">API key</span><button id="ths-keybtn" type="button">Change key</button></div>
       <div class="keyrow" id="ths-keyrow"><input id="ths-key" type="password" autocomplete="off" placeholder="Torn API key (Public is enough)"><button id="ths-keysave" type="button">Save</button></div>
       <div class="cp-row"><span class="cp-lbl">List</span><button id="ths-reset" type="button">Reset list</button></div>
+      <div class="cp-h">Known muggers</div>
+      <div id="ths-mg"></div>
       <div class="cp-h">Mug log</div>
       <div id="ths-mugs"></div>
       <div id="ths-upd">${updateHTML()}</div>
@@ -2375,6 +2494,7 @@ guard('Hospital', function () {
   const setOpen = on => { setBox.classList.toggle('on', on); gear.classList.toggle('on', on); gear.setAttribute('aria-expanded', on ? 'true' : 'false'); render(); };
   gear.onclick = () => setOpen(!setBox.classList.contains('on'));
   wireMugClear($('ths-mugs'), () => render());
+  wireMuggers($('ths-mg'), () => render());
   wireUpdate($('ths-upd'));
   wireStorage($('ths-store'), () => { ffCache = {}; baz = {}; wars = {}; render(); queueBazaars(); queueFF(); });
   $('ths-key').value = apiKey;
@@ -2468,7 +2588,7 @@ guard('Hospital', function () {
     const hiddenRW = state.hideRW ? all.filter(p => p.self && !tooTough(p) && inRW(p)).length : 0;
     const selfs = all.filter(p => p.self && !tooTough(p) && !(state.hideRW && inRW(p)));
     const mugs = getMugs();
-    if (setBox.classList.contains('on')) { $('ths-mugs').innerHTML = mugLogHTML(mugs); $('ths-store').innerHTML = storageHTML(); }
+    if (setBox.classList.contains('on')) { $('ths-mugs').innerHTML = mugLogHTML(mugs); $('ths-store').innerHTML = storageHTML(); $('ths-mg').innerHTML = muggersHTML(abroadHosp ? placeOfHospLabel(abroadHosp) : 'Torn'); }
     const rwBtn = $('ths-rw');
     rwBtn.textContent = state.hideRW ? 'Ranked war: hidden' : 'Ranked war: shown';
     rwBtn.classList.toggle('on', !!state.hideRW);
