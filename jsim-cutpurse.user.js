@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.13.1
+// @version      1.13.2
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.13.1';   // keep in step with @version above
+const SCRIPT_VERSION = '1.13.2';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -448,11 +448,20 @@ function muggerPlace(m) {
 }
 function muggersHTML(here) {
   const all = Object.entries(getMuggers()).sort((a, b) => b[1].last - a[1].last);
+  let ffc = {}; try { ffc = JSON.parse(lsGet('tal_ff')) || {}; } catch {}
+  const ffBadge = m => {
+    const f = m.id && ffc[m.id];
+    if (!m.id) return '<span class="cp-mg-ff" style="background:#3a3a3a">FF ?</span>';
+    if (!f) return '<span class="cp-mg-ff" style="background:#3a3a3a">FF &hellip;</span>';
+    if (f.ff == null) return '<span class="cp-mg-ff" style="background:#3a3a3a">FF ?</span>';
+    const col = f.ff < 2 ? '#2b6cb0' : f.ff < 3.5 ? '#2f855a' : f.ff < 4.5 ? '#c05621' : '#c53030';
+    return `<span class="cp-mg-ff" style="background:${col}">FF ${(+f.ff).toFixed(2)}${f.bs ? ' <span style="font-weight:400">' + String(f.bs).replace(/[<>&"]/g, '') + '</span>' : ''}</span>`;
+  };
   const esc2 = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   if (!all.length) return '<div class="cp-mug-empty">None yet. Anyone else seen on the attack page while you are on it is added here.</div>';
   return all.slice(0, 40).map(([k, m]) => {
     const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
-    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${esc2(m.name)}</a>${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago</span></div>`;
+    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago</span></div>`;
   }).join('') + '<button class="cp-mg-clear" type="button">Clear muggers list</button>';
 }
 function wireMuggers(container, after) {
@@ -488,6 +497,7 @@ const SETTINGS_CSS = `.cp-gear{background:#2d3b35!important;color:#e6f2ec!import
 .cp-mug-row .cp-mug-ago{color:#999;font-weight:400;width:54px;text-align:right}
 .cp-mug-empty{color:#999;font-size:11px;font-style:italic}
 .cp-mug-clear,.cp-store-free{align-self:flex-start;margin-top:4px}
+.cp-mg-ff{display:inline-block;padding:1px 5px;border-radius:3px;color:#fff;font:700 10px Arial;vertical-align:1px}
 .cp-set .cp-del{padding:2px 8px;margin-left:4px}
 .cp-peek{cursor:pointer;text-decoration:underline dotted!important}`;
 
@@ -766,8 +776,28 @@ guard('MuggerWatch', function () {
       if (now2[key]) { now2[key].st = { state: st.state || '', desc: String(st.description || '').slice(0, 80), t: Date.now() }; if (j.name) now2[key].name = j.name; TS.set(MUGGER_KEY, now2); }
     } catch {}
   }
-  setTimeout(() => tick(), 5000);
-  setInterval(() => tick(), 60000);
+  // FF scores for known muggers (shared FF cache; refreshed every 6 hours)
+  let ffLast = 0;
+  async function ffTick() {
+    if (document.hidden || Date.now() - ffLast < 10 * 60000) return;
+    const key = (() => { try { return lsGet('tal_ffkey') || cpKey(); } catch { return ''; } })(); if (!key) return;
+    let cache = {}; try { cache = JSON.parse(lsGet('tal_ff')) || {}; } catch {}
+    const ids = Object.values(getMuggers()).map(m => m.id).filter(id => id && (!cache[id] || Date.now() - cache[id].t > 6 * 3600e3)).slice(0, 200);
+    if (!ids.length) return;
+    ffLast = Date.now();
+    try {
+      const r = await httpGetX(`https://ffscouter.com/api/v1/get-stats?key=${encodeURIComponent(key)}&targets=${ids.join(',')}`);
+      const j = JSON.parse(r && typeof r === 'object' ? (r.responseText || r.body || r.data || '') : r);
+      if (!Array.isArray(j)) return;
+      let c2 = {}; try { c2 = JSON.parse(lsGet('tal_ff')) || {}; } catch {}
+      const got = new Set();
+      for (const x of j) { got.add(String(x.player_id)); c2[x.player_id] = { ff: x.fair_fight, bs: x.bs_estimate_human, t: Date.now() }; }
+      for (const id of ids) if (!got.has(String(id))) c2[id] = { ff: null, bs: null, t: Date.now() };
+      TS.set('tal_ff', c2);
+    } catch {}
+  }
+  setTimeout(() => { tick(); ffTick(); }, 5000);
+  setInterval(() => { tick(); ffTick(); }, 60000);
 });
 
 /* =================== ABROAD PEOPLE PAGE =================== */
@@ -783,7 +813,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.13.1';
+  const VERSION = '1.13.2';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
