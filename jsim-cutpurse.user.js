@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.13.2
+// @version      1.13.3
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.13.2';   // keep in step with @version above
+const SCRIPT_VERSION = '1.13.3';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -449,6 +449,12 @@ function muggerPlace(m) {
 function muggersHTML(here) {
   const all = Object.entries(getMuggers()).sort((a, b) => b[1].last - a[1].last);
   let ffc = {}; try { ffc = JSON.parse(lsGet('tal_ff')) || {}; } catch {}
+  // Online / Idle / Offline as of their last check
+  const actDotM = m => {
+    const a = String((m.st && m.st.act) || '').toLowerCase();
+    const col = a === 'online' ? '#38a169' : a === 'idle' ? '#d69e2e' : a === 'offline' ? '#718096' : '';
+    return col ? `<i title="${a[0].toUpperCase() + a.slice(1)} (as of last check)" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${col};margin-right:5px;vertical-align:0"></i>` : '';
+  };
   const ffBadge = m => {
     const f = m.id && ffc[m.id];
     if (!m.id) return '<span class="cp-mg-ff" style="background:#3a3a3a">FF ?</span>';
@@ -461,7 +467,7 @@ function muggersHTML(here) {
   if (!all.length) return '<div class="cp-mug-empty">None yet. Anyone else seen on the attack page while you are on it is added here.</div>';
   return all.slice(0, 40).map(([k, m]) => {
     const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
-    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago</span></div>`;
+    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${actDotM(m)}${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago</span></div>`;
   }).join('') + '<button class="cp-mg-clear" type="button">Clear muggers list</button>';
 }
 function wireMuggers(container, after) {
@@ -773,7 +779,7 @@ guard('MuggerWatch', function () {
       const j = await (await fetch(`https://api.torn.com/user/${m.id}?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseMuggers`)).json();
       if (j.error) { pause = Date.now() + (j.error.code === 5 ? 120000 : 600000); return; }
       const st = j.status || {}, now2 = getMuggers();
-      if (now2[key]) { now2[key].st = { state: st.state || '', desc: String(st.description || '').slice(0, 80), t: Date.now() }; if (j.name) now2[key].name = j.name; TS.set(MUGGER_KEY, now2); }
+      if (now2[key]) { now2[key].st = { state: st.state || '', desc: String(st.description || '').slice(0, 80), act: (j.last_action && j.last_action.status) || '', t: Date.now() }; if (j.name) now2[key].name = j.name; TS.set(MUGGER_KEY, now2); }
     } catch {}
   }
   // FF scores for known muggers (shared FF cache; refreshed every 6 hours)
@@ -813,7 +819,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.13.2';
+  const VERSION = '1.13.3';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
