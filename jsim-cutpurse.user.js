@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.13.3
+// @version      1.13.4
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.13.3';   // keep in step with @version above
+const SCRIPT_VERSION = '1.13.4';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -413,7 +413,7 @@ function wireMugClear(container, after) {
 
 /* =================== KNOWN MUGGERS (shared) =================== */
 // Players seen on the attack page while you're on it (other attackers on the same target).
-// Their whereabouts are checked from their Torn profile about once an hour each (one call a minute at most).
+// Their whereabouts are checked from their Torn profile every 5 minutes each (at most 12 calls a minute).
 const MUGGER_KEY = 'cp_muggers';   // key -> { id, name, n, first, last, st: { state, desc, t } }
 const getMuggers = () => { try { return JSON.parse(lsGet(MUGGER_KEY)) || {}; } catch { return {}; } };
 function cpKey() { try { return JSON.parse(lsGet('ths_key') || '""') || lsGet('tal_ffkey') || (PDA_KEY_IN.indexOf('###') === 0 ? '' : PDA_KEY_IN); } catch { return ''; } }
@@ -761,18 +761,24 @@ guard('HospWatch', function () {
 });
 
 /* =================== KNOWN MUGGERS: WHEREABOUTS (every Torn page) =================== */
-// Checks each known mugger's Torn status about once an hour; at most one call a minute, in one tab at a time.
+// Checks each known mugger's Torn status every 5 minutes, in one tab at a time.
 guard('MuggerWatch', function () {
+  const MG_EVERY = 5 * 60000;   // each known mugger's status is checked every 5 minutes
+  // One check at a time, at most one every 5 seconds (12 a minute): enough for 60 muggers every 5 minutes
   const TAB = (() => { try { return sessionStorage.getItem('cp_hw_tab') || ''; } catch { return ''; } })() || Math.random().toString(36).slice(2);
-  let pause = 0;
+  let pause = 0, busy = false;
   async function tick() {
-    if (document.hidden || Date.now() < pause) return;
+    if (busy || document.hidden || Date.now() < pause) return;
+    busy = true;
+    try { await tick2(); } finally { busy = false; }
+  }
+  async function tick2() {
     const k = cpKey(); if (!k) return;
     const all = getMuggers();
-    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || Date.now() - m.st.t > 3600e3)).sort((a, b) => ((a[1].st || {}).t || 0) - ((b[1].st || {}).t || 0));
+    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || Date.now() - m.st.t > MG_EVERY)).sort((a, b) => ((a[1].st || {}).t || 0) - ((b[1].st || {}).t || 0));
     if (!due.length) return;
     let l = null; try { l = JSON.parse(lsGet('cp_mg_lease') || 'null'); } catch {}
-    if (l && l.tab !== TAB && Date.now() - l.t < 90000) return;
+    if (l && l.tab !== TAB && Date.now() - l.t < 20000) return;
     TS.set('cp_mg_lease', { tab: TAB, t: Date.now() });
     const [key, m] = due[0];
     try {
@@ -802,8 +808,9 @@ guard('MuggerWatch', function () {
       TS.set('tal_ff', c2);
     } catch {}
   }
-  setTimeout(() => { tick(); ffTick(); }, 5000);
-  setInterval(() => { tick(); ffTick(); }, 60000);
+  setTimeout(() => { ffTick(); }, 5000);
+  setInterval(() => { tick(); }, 5000);
+  setInterval(() => { ffTick(); }, 60000);
 });
 
 /* =================== ABROAD PEOPLE PAGE =================== */
@@ -819,7 +826,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.13.3';
+  const VERSION = '1.13.4';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
