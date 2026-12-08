@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.13.4
+// @version      1.13.6
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.13.4';   // keep in step with @version above
+const SCRIPT_VERSION = '1.13.6';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -146,6 +146,9 @@ const TS = (() => {
     if (hard) { const ab = J('tal_state'); if (ab && ab.snap) { delete ab.snap; try { localStorage.setItem('tal_state', JSON.stringify(ab)); } catch {} } }
   }
   let err = '';
+  // Saved data that can't be rebuilt, versus caches that reload by themselves
+  const KEEP = /^(cp_muglog|cp_muggers|cp_session|cp_me|ths_key|tal_ffkey|tal_ffmax|ths_ffmax|cp_hw|cp_pokermin|cp_pokerffmax|cp_code)$/;
+  function dropCaches() { ['tal_ff', 'tal_drugs', 'ths_baz', 'ths_bazseen', 'ths_wars', 'cp_abhosp', 'cp_hw_seen', 'cp_hw_fired', 'cp_hw_log', 'cp_pokerleft', 'cp_names'].forEach(c => { try { localStorage.removeItem(c); } catch {} }); }
   // raw = store the string exactly as given; otherwise JSON-encode
   function set(k, v, raw) {
     const str = raw ? String(v) : JSON.stringify(v);
@@ -153,14 +156,32 @@ const TS = (() => {
     try { localStorage.setItem(k, str); return ok(); } catch {}
     try { prune(false); localStorage.setItem(k, str); return ok(); } catch {}
     try { prune(true); localStorage.setItem(k, str); return ok(); } catch {}
-    // Still full (other scripts' data): keep it in this tab instead
-    try { localStorage.removeItem(k); } catch {}
+    // Things you can't get back (mug log, muggers, keys...): throw away Cutpurse's own caches completely to make room
+    if (KEEP.test(k)) { try { dropCaches(); localStorage.setItem(k, str); return ok(); } catch {} }
+    // Last resort for the mug log and muggers: the loader's saved copy of this script (~200 KB). The loader simply downloads it again.
+    if (/^(cp_muglog|cp_muggers)$/.test(k)) { try { localStorage.removeItem('cp_code'); localStorage.setItem(k, str); return ok(); } catch {} }
+    // Still full (other scripts' data): keep it in this tab too. Never delete the shared copy of something you can't get back.
+    if (!KEEP.test(k)) { try { localStorage.removeItem(k); } catch {} }
     try { sessionStorage.setItem(FB + k, str); err = 'torn.com storage is full: saving in this tab only (see Settings > Storage)'; return true; }
     catch (e) { err = 'Can\'t save: browser storage for torn.com is full (' + (e && e.name || e) + ')'; return false; }
   }
-  return { set, prune, get err() { return err; } };
+  // Anything this tab had to keep to itself goes back to shared storage as soon as there's room
+  function flush() {
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const sk = sessionStorage.key(i); if (!sk || sk.indexOf(FB) !== 0) continue;
+        const k = sk.slice(FB.length), v = sessionStorage.getItem(sk);
+        if (k === 'cp_muglog') {   // merge mugs rather than overwrite: other tabs may have logged some too
+          let a = {}, b = {}; try { a = JSON.parse(localStorage.getItem(k)) || {}; } catch {} try { b = JSON.parse(v) || {}; } catch {}
+          for (const id in b) { const ma = (a[id] && a[id].mugs) || [], seen = new Set(ma.map(m => m.t)); a[id] = { ...(a[id] || {}), ...b[id], mugs: ma.concat((b[id].mugs || []).filter(m => !seen.has(m.t))).sort((x, y) => x.t - y.t).slice(-10) }; }
+          if (set(k, a)) {} 
+        } else set(k, v, true);
+      }
+    } catch {}
+  }
+  return { set, prune, flush, get err() { return err; } };
 })();
-try { TS.prune(false); } catch {}
+try { TS.prune(false); TS.flush(); } catch {}
 // Xanax box removed (v1.12.0): clear its saved data
 try { ['cp_xan', 'cp_xan_chk', 'cp_xan_srv', 'cp_xan_mv', 'cp_xan_open', 'cp_xtab', 'cp_xtab_y'].forEach(k => { localStorage.removeItem(k); sessionStorage.removeItem('cpfb_' + k); }); } catch {}
 
@@ -826,7 +847,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.13.4';
+  const VERSION = '1.13.6';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
