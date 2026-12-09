@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.15.0
+// @version      1.15.1
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.15.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.15.1';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -944,7 +944,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.15.0';
+  const VERSION = '1.15.1';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1870,7 +1870,34 @@ guard('Attack', function () {
       }
     } catch {}
   }
-  let spotT; const spotObs = new MutationObserver(() => { clearTimeout(spotT); spotT = setTimeout(spotOthers, 500); });
+  // Your own mug on an attack log: "J_Sim mugged Lilybaby for $1,802,645" gives the exact amount
+  async function ownMugFromLog() {
+    if (!isLog) return;
+    try {
+      const me = (await loadMe()) || getMe(); if (!me || !me.name) return;
+      const root = document.querySelector('#mainContainer, .content-wrapper') || document.body, page = (root.textContent || '').replace(/\s+/g, ' ');
+      const dm = page.match(/\bon (\d{2})\/(\d{2})\/(\d{2})(?!\d)/);   // "J_Sim vs Lilybaby on 09/12/26" (Torn time = UTC)
+      root.querySelectorAll('li, div, p, span').forEach(el => {
+        if (el.querySelector('li')) return;
+        const t = (el.textContent || '').replace(/\s+/g, ' ').trim(); if (t.length > 220) return;
+        const m = t.match(/^([A-Za-z0-9_-]{2,20}) mugged ([A-Za-z0-9_-]{2,20}) for \$\s?([\d,]+)/i);
+        if (!m || m[1].toLowerCase() !== me.name.toLowerCase()) return;
+        const link = [...el.querySelectorAll('a[href*="XID="]')].find(a => a.textContent.trim().toLowerCase() === m[2].toLowerCase());
+        const pid = link ? +((link.getAttribute('href') || '').match(/XID=(\d+)/i) || [])[1] : ((getNames()[m[2].toLowerCase()] || {}).id || 0);
+        if (!pid) return;
+        const tm = ((el.closest('li') || el).textContent.match(/(\d{2}):(\d{2}):(\d{2})/) || []);
+        const when = dm && tm.length ? Date.UTC(2000 + +dm[3], +dm[2] - 1, +dm[1], +tm[1], +tm[2], +tm[3]) : Date.now();
+        const amt = +m[3].replace(/,/g, ''), log = getMugs(), rec = log[pid] || { name: m[2], mugs: [] };
+        rec.name = m[2];
+        const same = rec.mugs.find(x => Math.abs(x.t - when) < 5 * 60000);
+        if (same) { if (same.a === amt) return; same.a = amt; }       // fix the amount the API worked out
+        else { rec.mugs.push({ a: amt, t: when }); rec.mugs.sort((x, y) => x.t - y.t); rec.mugs = rec.mugs.slice(-10); }
+        rec.t = Date.now(); log[pid] = rec; TS.set(MUG_KEY, log);
+      });
+    } catch {}
+  }
+  setTimeout(ownMugFromLog, 1800);
+  let spotT; const spotObs = new MutationObserver(() => { clearTimeout(spotT); spotT = setTimeout(() => { spotOthers(); ownMugFromLog(); }, 500); });
   spotObs.observe(document.body, { childList: true, subtree: true, characterData: true });
   setTimeout(() => spotObs.disconnect(), 15 * 60000);
   setTimeout(spotOthers, 1500);
