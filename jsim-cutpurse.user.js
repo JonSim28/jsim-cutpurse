@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.13.6
+// @version      1.14.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.13.6';   // keep in step with @version above
+const SCRIPT_VERSION = '1.14.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -404,11 +404,20 @@ function trackSession() {
   } else if (s0.country === 'abroad' && w.loc !== 'abroad') TS.set(SESSION_KEY, { ...s0, country: w.loc });
 }
 setTimeout(() => { try { trackSession(); } catch {} }, 0); setInterval(() => { try { trackSession(); } catch {} }, 30000);   // after the rest of the script has loaded
+// When Cutpurse last ran on an attack page, and what the result said (helps spot a page it can't read)
+function attackCheckin() {
+  try {
+    const a = JSON.parse(lsGet('cp_atk_seen') || 'null');
+    const e = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    return !a ? '<div class="cp-hint">Cutpurse hasn\'t run on an attack page on this device yet.</div>'
+      : `<div class="cp-hint">Last attack page: ${agoShort(a.t)} ago${a.logged ? ' &middot; mug logged' : a.snip ? ' &middot; result seen but not logged: &ldquo;' + e(a.snip) + '&rdquo;' : ' &middot; no result seen'}</div>`;
+  } catch { return ''; }
+}
 function mugLogHTML(mugs) {
   const all = [];
   for (const id in mugs) for (const m of (mugs[id].mugs || [])) all.push({ id, name: mugs[id].name || '#' + id, a: m.a, t: m.t });
   all.sort((x, y) => y.t - x.t);
-  if (!all.length && !(getSession() && getSession().start)) return '<div class="cp-mug-empty">No mugs logged yet. Open an attack from the list; when it ends in a mug, it is logged here.</div>';
+  if (!all.length && !(getSession() && getSession().start)) return '<div class="cp-mug-empty">No mugs logged yet. Open an attack from the list; when it ends in a mug, it is logged here.</div>' + attackCheckin();
   const week = all.filter(m => Date.now() - m.t < 7 * 864e5);
   const total = week.reduce((s, m) => s + (m.a || 0), 0);
   const esc2 = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -420,7 +429,8 @@ function mugLogHTML(mugs) {
     const hm = t => { const d = new Date(t); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
     sesLine = `<div class="cp-mug-sum">${ses.end ? 'Last session' : 'This session'} (${esc2(ses.country)}, ${ses.end ? hm(ses.start) + '–' + hm(ses.end) : 'since ' + hm(ses.start)}): <b>${inS.length}</b> mug${inS.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(sTot)}</b></div>`;
   }
-  return sesLine + `<div class="cp-mug-sum">Last 7 days: <b>${week.length}</b> mug${week.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(total)}</b></div>` +
+  const atkLine = attackCheckin();
+  return sesLine + atkLine + `<div class="cp-mug-sum">Last 7 days: <b>${week.length}</b> mug${week.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(total)}</b></div>` +
     all.slice(0, 12).map(m => `<div class="cp-mug-row"><a href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener">${esc2(m.name)}</a><span>${fmtMoney(m.a)}</span><span class="cp-mug-ago">${agoShort(m.t)} ago</span></div>`).join('') +
     `<button class="cp-mug-clear" type="button">Clear mug log</button>`;
 }
@@ -488,7 +498,7 @@ function muggersHTML(here) {
   if (!all.length) return '<div class="cp-mug-empty">None yet. Anyone else seen on the attack page while you are on it is added here.</div>';
   return all.slice(0, 40).map(([k, m]) => {
     const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
-    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${actDotM(m)}${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago</span></div>`;
+    return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${actDotM(m)}${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago${m.muggedYou && m.muggedYou.length ? ` &middot; <b style="color:#feb2b2">mugged you ${m.muggedYou.length}x</b>` : ''}</span></div>`;
   }).join('') + '<button class="cp-mg-clear" type="button">Clear muggers list</button>';
 }
 function wireMuggers(container, after) {
@@ -847,7 +857,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.13.6';
+  const VERSION = '1.14.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1778,6 +1788,15 @@ guard('Attack', function () {
   setTimeout(() => spotObs.disconnect(), 15 * 60000);
   setTimeout(spotOthers, 1500);
   if (isLog) return;   // the mug log below is only for the live attack page
+  // Check-in for the mug log: when Cutpurse last ran on an attack page, and what the fight's result said
+  const seenAt = { t: Date.now(), url: (location.pathname + location.search).slice(0, 80), snip: '', logged: false };
+  TS.set('cp_atk_seen', seenAt);
+  function noteResult(text, logged) {
+    const m = text.match(/[^.!]{0,80}\b(mugged|hospitali[sz]ed|left|defeated|lost|stalemate|escaped|took|stole)\b[^.!]{0,100}/i);
+    if (!m && !logged) return;
+    seenAt.snip = m ? m[0].trim().slice(0, 180) : seenAt.snip; seenAt.logged = seenAt.logged || !!logged; seenAt.t2 = Date.now();
+    TS.set('cp_atk_seen', seenAt);
+  }
   const PATTERNS = [
     /you\s+mugged\s+(.+?)\s+and\s+(?:stole|took|received|got|gained)\s+\$\s?([\d,]+)/i,
     /mugged\s+(.+?)\s+(?:and|for)\s+\$\s?([\d,]+)/i,
@@ -1798,7 +1817,8 @@ guard('Attack', function () {
     for (const re of PATTERNS) { const m = text.match(re); if (m) { name = m[1]; amt = +m[2].replace(/,/g, ''); hit = true; break; } }
     if (!hit) { const m = text.match(AMOUNT_FIRST); if (m) { amt = +m[1].replace(/,/g, ''); name = m[2]; hit = true; } }
     if (!hit && /\byou\s+mugged\b/i.test(text)) { hit = true; const m = text.match(/you\s+mugged\s+([^.!,]+?)(?:\s+and|[.!,])/i); name = m ? m[1] : null; }
-    if (!hit) return;
+    if (!hit) { noteResult(text, false); return; }
+    noteResult(text, true);
     done = true; if (obs) obs.disconnect();
     const log = getMugs();
     const rec = log[id] || { name: name || '#' + id, mugs: [] };
@@ -1825,6 +1845,32 @@ guard('Attack', function () {
   obs = new MutationObserver(() => { clearTimeout(t); t = setTimeout(check, 300); });
   obs.observe(document.body, { childList: true, subtree: true, characterData: true });
   check();
+});
+
+/* =================== EVENTS PAGE (who mugged you -> known muggers) =================== */
+guard('Events', function () {
+  if (!/events/i.test(location.pathname + location.search + location.hash)) return;
+  loadMe();
+  function scan() {
+    try {
+      const root = document.querySelector('#mainContainer, .content-wrapper') || document.body;
+      root.querySelectorAll('li, div, p, span').forEach(el => {
+        if (el.querySelector('li')) return;
+        const t = (el.textContent || '').replace(/\s+/g, ' ').trim(); if (t.length > 200) return;
+        const m = t.match(/^([A-Za-z0-9_-]{2,20}) mugged you and stole \$\s?([\d,]+)/i); if (!m || /^someone$/i.test(m[1])) return;
+        const link = [...el.querySelectorAll('a[href*="XID="]')].find(a => a.textContent.trim().toLowerCase() === m[1].toLowerCase());
+        const pid = link ? +((link.getAttribute('href') || '').match(/XID=(\d+)/i) || [])[1] : 0;
+        const all = getMuggers(), key = pid ? String(pid) : 'n:' + m[1].toLowerCase();
+        const row = (el.closest('li') || el).textContent.replace(/\s+/g, ' ').trim().slice(0, 160);   // the whole event line, time included
+        if (all[key] && all[key].muggedYou && all[key].muggedYou.indexOf(row) >= 0) return;   // this event already counted
+        addMugger(pid, m[1], 'mugged you');
+        const a2 = getMuggers(), mm = a2[key] || a2['n:' + m[1].toLowerCase()];
+        if (mm) { mm.muggedYou = (mm.muggedYou || []).concat([row]).slice(-10); TS.set(MUGGER_KEY, a2); }
+      });
+    } catch {}
+  }
+  let t; new MutationObserver(() => { clearTimeout(t); t = setTimeout(scan, 600); }).observe(document.body, { childList: true, subtree: true });
+  setTimeout(scan, 1500);
 });
 
 /* =================== PROFILE PAGE (learns name -> ID) =================== */
