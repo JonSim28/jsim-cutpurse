@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.14.0
+// @version      1.15.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.14.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.15.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -133,7 +133,7 @@ const TS = (() => {
     trimMap('cp_muglog', hard ? 30 * 24 * H : 90 * 24 * H, hard ? 500 : 2000);
     trimMap('cp_abhosp', hard ? H / 2 : 6 * H, 500);
     trimMap('cp_pokerleft', hard ? H / 2 : 6 * H, 200);
-    trimMap('cp_names', hard ? 7 * 24 * H : 60 * 24 * H, hard ? 1000 : 5000);
+    trimMap('cp_names', hard ? 7 * 24 * H : 21 * 24 * H, hard ? 800 : 2000);
     trimMap('tal_drugs', hard ? 6 * H : 24 * H, hard ? 1000 : 3000);
     // The hospital list only ever needs self-hosp players
     for (const hk of ['ths_state', 'ths_state_ab']) {
@@ -404,9 +404,15 @@ function trackSession() {
   } else if (s0.country === 'abroad' && w.loc !== 'abroad') TS.set(SESSION_KEY, { ...s0, country: w.loc });
 }
 setTimeout(() => { try { trackSession(); } catch {} }, 0); setInterval(() => { try { trackSession(); } catch {} }, 30000);   // after the rest of the script has loaded
-// When Cutpurse last ran on an attack page, and what the result said (helps spot a page it can't read)
+// Where mugs come from: the Torn API check (and the attack page, when it can be read)
 function attackCheckin() {
   try {
+    const api = JSON.parse(lsGet('cp_mugapi') || 'null');
+    if (api && (api.ok || api.err)) {
+      if (api.err16) return '<div class="cp-hint" style="color:#feb2b2">Your API key can\'t see your attacks, so mugs can\'t be logged. Use a Limited (or Full) access key in Settings &rarr; API key.</div>';
+      if (api.err && !(api.ok && api.ok > (api.chk || 0) - 300000)) return `<div class="cp-hint" style="color:#feb2b2">Mug check: ${String(api.err).replace(/[<>&]/g, '')}</div>`;
+      return `<div class="cp-hint">Mugs are read from your Torn attacks (checked ${agoShort(api.ok)} ago).</div>`;
+    }
     const a = JSON.parse(lsGet('cp_atk_seen') || 'null');
     const e = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     return !a ? '<div class="cp-hint">Cutpurse hasn\'t run on an attack page on this device yet.</div>'
@@ -500,6 +506,20 @@ function muggersHTML(here) {
     const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
     return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${actDotM(m)}${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago${m.muggedYou && m.muggedYou.length ? ` &middot; <b style="color:#feb2b2">mugged you ${m.muggedYou.length}x</b>` : ''}</span></div>`;
   }).join('') + '<button class="cp-mg-clear" type="button">Clear muggers list</button>';
+}
+// Known muggers heading folds the list away (remembered)
+document.addEventListener('click', e => {
+  const h = e.target.closest && e.target.closest('.cp-mg-head'); if (!h) return;
+  let open = true; try { open = lsGet('cp_mg_open') !== '0'; } catch {}
+  TS.set('cp_mg_open', open ? '0' : '1', true); mgFold();
+}, true);
+function mgFold() {
+  let open = true; try { open = lsGet('cp_mg_open') !== '0'; } catch {}
+  document.querySelectorAll('.cp-mg-head').forEach(h => {
+    const box = document.getElementById(h.dataset.for), n = Object.keys(getMuggers()).length;
+    if (box) box.style.display = open ? '' : 'none';
+    h.innerHTML = `${open ? '&#9662;' : '&#9656;'} Known muggers <span style="color:#9fb3aa;font-weight:400">(${n})</span>`;
+  });
 }
 function wireMuggers(container, after) {
   container.addEventListener('click', e => {
@@ -791,6 +811,73 @@ guard('HospWatch', function () {
   setInterval(() => { tick().catch(() => {}); }, 250);
 });
 
+/* =================== MUG LOG FROM THE TORN API (every Torn page) =================== */
+// Torn's attack page no longer shows the result in a way scripts can read, so mugs come from your API:
+// your recent attacks (result "Mugged") and your "money mugged" total for the amount. Attacks where someone
+// mugged YOU add that player to known muggers. Every 2 minutes, one tab at a time. Needs a Limited (or Full) key.
+guard('MugApi', function () {
+  const TAB = (() => { try { return sessionStorage.getItem('cp_hw_tab') || ''; } catch { return ''; } })() || Math.random().toString(36).slice(2);
+  const J = (k, d) => { try { const v = lsGet(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+  let busy = false;
+  async function run(force) {
+    if (busy || document.hidden) return;
+    const st = J('cp_mugapi', {}), now = Date.now();
+    if (!force && now - (st.chk || 0) < 120000) return;
+    if (st.err16 && now - st.err16 < 6 * 3600e3) return;              // key can't see attacks: try again in 6 hours
+    const l = J('cp_ma_lease', null); if (l && l.tab !== TAB && now - l.t < 30000) return;
+    const k = cpKey(); if (!k) return;
+    busy = true; TS.set('cp_ma_lease', { tab: TAB, t: now });
+    try {
+      const me = (await loadMe()) || getMe();
+      const from = Math.floor((st.from || now - 24 * 3600e3) / 1000) - 60;
+      const j = await (await fetch(`https://api.torn.com/user/?selections=attacks,personalstats&from=${from}&key=${encodeURIComponent(k)}&comment=CutpurseMugs`)).json();
+      const st2 = J('cp_mugapi', {}); st2.chk = Date.now();
+      if (j.error) { if (j.error.code === 16) st2.err16 = Date.now(); st2.err = j.error.error; TS.set('cp_mugapi', st2); return; }
+      st2.err = ''; st2.err16 = 0;
+      const mm = j.personalstats && +j.personalstats.moneymugged;
+      const atks = Object.values(j.attacks || {}).sort((a, b) => a.timestamp_ended - b.timestamp_ended);
+      const done = new Set(st2.codes || []);
+      const mine = [], onMe = [];
+      for (const a of atks) {
+        if (!a || done.has(a.code) || !/mug/i.test(a.result || '')) continue;
+        if (me && +a.attacker_id === me.id) mine.push(a);
+        else if (me && +a.defender_id === me.id && a.attacker_id) onMe.push(a);
+        done.add(a.code);
+      }
+      // Amounts: the rise in your money-mugged total, shared over the new mugs (usually just one)
+      const gained = (mm != null && st2.mm != null && mm > st2.mm) ? mm - st2.mm : null;
+      if (mine.length) {
+        const log = getMugs();
+        mine.forEach((a, i) => {
+          const id = +a.defender_id, t = a.timestamp_ended * 1000;
+          const rec = log[id] || { name: a.defender_name || '#' + id, mugs: [] };
+          if (a.defender_name) rec.name = a.defender_name;
+          if (rec.mugs.some(m => Math.abs(m.t - t) < 180000)) return;        // already logged (e.g. read from the attack page)
+          const amt = gained != null ? (i === mine.length - 1 ? gained - Math.round(gained / mine.length) * (mine.length - 1) : Math.round(gained / mine.length)) : null;
+          rec.mugs.push({ a: amt, t }); rec.mugs.sort((x, y) => x.t - y.t); rec.mugs = rec.mugs.slice(-10); rec.t = Date.now();
+          log[id] = rec;
+        });
+        TS.set(MUG_KEY, log);
+      }
+      for (const a of onMe) {
+        addMugger(+a.attacker_id, a.attacker_name || '', 'mugged you');
+        const all = getMuggers(), mg = all[String(a.attacker_id)];
+        if (mg) { mg.muggedYou = (mg.muggedYou || []).concat(['api:' + a.code]).slice(-10); TS.set(MUGGER_KEY, all); }
+      }
+      if (mm != null) st2.mm = mm;
+      st2.from = atks.length ? Math.max(st2.from || 0, atks[atks.length - 1].timestamp_ended * 1000) : (st2.from || Date.now() - 24 * 3600e3);
+      st2.codes = [...done].slice(-300);
+      st2.ok = Date.now();
+      TS.set('cp_mugapi', st2);
+    } catch (e) { const st3 = J('cp_mugapi', {}); st3.chk = Date.now(); st3.err = String(e && e.message || e); TS.set('cp_mugapi', st3); }
+    finally { busy = false; }
+  }
+  // Leaving an attack page: check straight away on the next page
+  try { const a = JSON.parse(lsGet('cp_atk_seen') || 'null'); if (a && Date.now() - a.t < 15 * 60000 && !/sid=attack/i.test(location.search)) setTimeout(() => run(true), 2000); } catch {}
+  setTimeout(() => run(), 4000);
+  setInterval(() => run(), 30000);
+});
+
 /* =================== KNOWN MUGGERS: WHEREABOUTS (every Torn page) =================== */
 // Checks each known mugger's Torn status every 5 minutes, in one tab at a time.
 guard('MuggerWatch', function () {
@@ -857,7 +944,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.14.0';
+  const VERSION = '1.15.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1457,7 +1544,7 @@ guard('Abroad', function () {
                        <div class="keyrow" id="tal-keyrow"><input id="tal-key" type="password" autocomplete="off" placeholder="API key registered at ffscouter.com"><button id="tal-keysave" type="button">Save</button></div>
                        <div class="cp-row"><span class="cp-lbl">List</span><button id="tal-reset" type="button">Reset list</button></div>
                        <div class="cp-row"><span class="cp-lbl">Hospital</span><button id="tal-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">stops out alerts</span></div>
-                       <div class="cp-h">Known muggers</div>
+                       <div class="cp-h cp-mg-head" role="button" tabindex="0" data-for="tal-mg" style="cursor:pointer">Known muggers</div>
                        <div id="tal-mg"></div>
                        <div class="cp-h">Mug log</div>
                        <div id="tal-mugs"></div>
@@ -1541,7 +1628,7 @@ guard('Abroad', function () {
     panel.querySelector('#tal-war').textContent = warCheckOn() ? 'On' : 'Off';
     try { warsA = JSON.parse(lsGet('ths_wars')) || warsA; } catch {}
     const mugs = getMugs();
-    if (setBox.classList.contains('on')) { panel.querySelector('#tal-mugs').innerHTML = mugLogHTML(mugs); panel.querySelector('#tal-store').innerHTML = storageHTML(); panel.querySelector('#tal-mg').innerHTML = muggersHTML(state.country); }
+    if (setBox.classList.contains('on')) { panel.querySelector('#tal-mugs').innerHTML = mugLogHTML(mugs); panel.querySelector('#tal-store').innerHTML = storageHTML(); panel.querySelector('#tal-mg').innerHTML = muggersHTML(state.country); mgFold(); }
     modeBtn.textContent = watchMode() ? 'Mode: Page 1' : 'Mode: All pages';
     toggle.textContent = state.open ? 'Hide list' : 'Show list';
     panel.style.display = state.open ? 'flex' : 'none';
@@ -2586,7 +2673,7 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl">API key</span><button id="ths-keybtn" type="button">Change key</button></div>
       <div class="keyrow" id="ths-keyrow"><input id="ths-key" type="password" autocomplete="off" placeholder="Torn API key (Public is enough)"><button id="ths-keysave" type="button">Save</button></div>
       <div class="cp-row"><span class="cp-lbl">List</span><button id="ths-reset" type="button">Reset list</button></div>
-      <div class="cp-h">Known muggers</div>
+      <div class="cp-h cp-mg-head" role="button" tabindex="0" data-for="ths-mg" style="cursor:pointer">Known muggers</div>
       <div id="ths-mg"></div>
       <div class="cp-h">Mug log</div>
       <div id="ths-mugs"></div>
@@ -2698,7 +2785,7 @@ guard('Hospital', function () {
     const hiddenRW = state.hideRW ? all.filter(p => p.self && !tooTough(p) && inRW(p)).length : 0;
     const selfs = all.filter(p => p.self && !tooTough(p) && !(state.hideRW && inRW(p)));
     const mugs = getMugs();
-    if (setBox.classList.contains('on')) { $('ths-mugs').innerHTML = mugLogHTML(mugs); $('ths-store').innerHTML = storageHTML(); $('ths-mg').innerHTML = muggersHTML(abroadHosp ? placeOfHospLabel(abroadHosp) : 'Torn'); }
+    if (setBox.classList.contains('on')) { $('ths-mugs').innerHTML = mugLogHTML(mugs); $('ths-store').innerHTML = storageHTML(); $('ths-mg').innerHTML = muggersHTML(abroadHosp ? placeOfHospLabel(abroadHosp) : 'Torn'); mgFold(); }
     const rwBtn = $('ths-rw');
     rwBtn.textContent = state.hideRW ? 'Ranked war: hidden' : 'Ranked war: shown';
     rwBtn.classList.toggle('on', !!state.hideRW);
