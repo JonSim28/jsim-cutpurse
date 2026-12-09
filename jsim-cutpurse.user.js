@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.15.1
+// @version      1.15.2
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.15.1';   // keep in step with @version above
+const SCRIPT_VERSION = '1.15.2';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -944,7 +944,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.15.1';
+  const VERSION = '1.15.2';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2614,6 +2614,8 @@ guard('Hospital', function () {
     setTimeout(() => { locked = false; render(); }, TAP_LOCK_MS);
     render();
     const pg = pager();
+    // Only one page: Next just refreshes it
+    if (!pg || pg.last <= 1) { location.reload(); return; }
     // Go backwards: soonest-out players are on the last pages
     const target = pg.current <= 1 ? pg.last : pg.current - 1;
     const el = pg.byNum.get(target);
@@ -2796,6 +2798,7 @@ guard('Hospital', function () {
     btn.disabled = locked;
     btn.innerHTML = state.lastPage === 1 && total > 1 && state.cycle === 0 && !Object.keys(state.players).length
       ? 'Start<br><span style="font-weight:400;font-size:11px">from last</span>'
+      : total <= 1 ? 'Refresh<br><span style="font-weight:400;font-size:11px">1 / 1</span>'
       : `◀ Next<br><span style="font-weight:400;font-size:11px">${pg} / ${total}</span>`;
     toggle.textContent = state.open ? 'Hide list' : 'Show list';
     panel.style.display = state.open ? 'flex' : 'none';
