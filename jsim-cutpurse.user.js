@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.15.2
+// @version      1.16.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.15.2';   // keep in step with @version above
+const SCRIPT_VERSION = '1.16.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -147,7 +147,7 @@ const TS = (() => {
   }
   let err = '';
   // Saved data that can't be rebuilt, versus caches that reload by themselves
-  const KEEP = /^(cp_muglog|cp_muggers|cp_session|cp_me|ths_key|tal_ffkey|tal_ffmax|ths_ffmax|cp_hw|cp_pokermin|cp_pokerffmax|cp_code)$/;
+  const KEEP = /^(cp_muglog|cp_muggers|cp_session|cp_me|ths_key|tal_ffkey|tal_ffmax|ths_ffmax|cp_hw|cp_pokermin|cp_pokerffmax|cp_mgfly|cp_code)$/;
   function dropCaches() { ['tal_ff', 'tal_drugs', 'ths_baz', 'ths_bazseen', 'ths_wars', 'cp_abhosp', 'cp_hw_seen', 'cp_hw_fired', 'cp_hw_log', 'cp_pokerleft', 'cp_names'].forEach(c => { try { localStorage.removeItem(c); } catch {} }); }
   // raw = store the string exactly as given; otherwise JSON-encode
   function set(k, v, raw) {
@@ -450,7 +450,8 @@ function wireMugClear(container, after) {
 
 /* =================== KNOWN MUGGERS (shared) =================== */
 // Players seen on the attack page while you're on it (other attackers on the same target).
-// Their whereabouts are checked from their Torn profile every 5 minutes each (at most 12 calls a minute).
+// Their whereabouts are checked from their Torn profile: every 5 minutes in Torn, and while you're abroad every half
+// flight time to that country (a mugger heading your way is still in the air at the next check). At most 12 calls a minute.
 const MUGGER_KEY = 'cp_muggers';   // key -> { id, name, n, first, last, st: { state, desc, t } }
 const getMuggers = () => { try { return JSON.parse(lsGet(MUGGER_KEY)) || {}; } catch { return {}; } };
 function cpKey() { try { return JSON.parse(lsGet('ths_key') || '""') || lsGet('tal_ffkey') || (PDA_KEY_IN.indexOf('###') === 0 ? '' : PDA_KEY_IN); } catch { return ''; } }
@@ -502,7 +503,9 @@ function muggersHTML(here) {
   };
   const esc2 = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   if (!all.length) return '<div class="cp-mug-empty">None yet. Anyone else seen on the attack page while you are on it is added here.</div>';
-  return all.slice(0, 40).map(([k, m]) => {
+  const ev = mgEvery(), cls = FLY_CLASSES[mgFly()];
+  const how = `<div class="cp-mug-empty" style="font-style:normal">${ev.country ? `Checked every ${ev.min}m in ${esc2(ev.country)} (half the ${cls} flight time)` : 'Checked every 5m (in Torn or flying)'} <button class="cp-mg-fly" type="button" style="padding:1px 7px">Flight: ${cls}</button></div>`;
+  return how + all.slice(0, 40).map(([k, m]) => {
     const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
     return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${actDotM(m)}${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago${m.muggedYou && m.muggedYou.length ? ` &middot; <b style="color:#feb2b2">mugged you ${m.muggedYou.length}x</b>` : ''}</span></div>`;
   }).join('') + '<button class="cp-mg-clear" type="button">Clear muggers list</button>';
@@ -525,8 +528,21 @@ function wireMuggers(container, after) {
   container.addEventListener('click', e => {
     const d = e.target.closest('.cp-mg-del');
     if (d) { const all = getMuggers(); delete all[d.dataset.k]; TS.set(MUGGER_KEY, all); after(); return; }
-    if (e.target.closest('.cp-mg-clear')) { lsDel(MUGGER_KEY); after(); }
+    if (e.target.closest('.cp-mg-clear')) { lsDel(MUGGER_KEY); after(); return; }
+    if (e.target.closest('.cp-mg-fly')) { TS.set('cp_mgfly', String((mgFly() + 1) % 4), true); after(); }
   });
+}
+// One-way flight minutes from Torn: Standard, Airstrip, Private (WLT), Business class
+const FLIGHT_MIN = { 'mexico': [26, 18, 13, 8], 'cayman islands': [35, 25, 18, 11], 'canada': [41, 29, 20, 12], 'hawaii': [134, 94, 67, 40], 'united kingdom': [159, 111, 80, 48], 'argentina': [167, 117, 83, 50], 'switzerland': [175, 123, 88, 53], 'japan': [225, 158, 113, 68], 'china': [242, 169, 121, 72], 'uae': [271, 190, 135, 81], 'south africa': [297, 208, 149, 89] };
+const FLY_CLASSES = ['Standard', 'Airstrip', 'Private', 'Business'];
+const mgFly = () => { const v = parseInt(lsGet('cp_mgfly'), 10); return v >= 0 && v <= 3 ? v : 1; };   // default Airstrip
+// How often each known mugger is checked: half the flight time to the country you're in (never under 5 minutes); 5 minutes otherwise
+function mgEvery() {
+  let c = ''; try { const w = whereNow(); c = w && w.loc; if (c === 'abroad') { const s = getSession(); c = s && !s.end ? s.country : ''; } } catch {}
+  const row = c && FLIGHT_MIN[String(c).toLowerCase()];
+  if (!row) return { ms: 5 * 60000, country: '' };
+  const half = row[mgFly()] / 2;
+  return { ms: Math.max(5, half) * 60000, country: c, min: Math.round(Math.max(5, half)) };
 }
 // Known muggers in a country (for the warning line on the People page)
 function muggersIn(country) {
@@ -879,9 +895,8 @@ guard('MugApi', function () {
 });
 
 /* =================== KNOWN MUGGERS: WHEREABOUTS (every Torn page) =================== */
-// Checks each known mugger's Torn status every 5 minutes, in one tab at a time.
+// Checks each known mugger's Torn status (every 5 minutes, or every half flight time while you're abroad), in one tab at a time.
 guard('MuggerWatch', function () {
-  const MG_EVERY = 5 * 60000;   // each known mugger's status is checked every 5 minutes
   // One check at a time, at most one every 5 seconds (12 a minute): enough for 60 muggers every 5 minutes
   const TAB = (() => { try { return sessionStorage.getItem('cp_hw_tab') || ''; } catch { return ''; } })() || Math.random().toString(36).slice(2);
   let pause = 0, busy = false;
@@ -892,8 +907,8 @@ guard('MuggerWatch', function () {
   }
   async function tick2() {
     const k = cpKey(); if (!k) return;
-    const all = getMuggers();
-    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || Date.now() - m.st.t > MG_EVERY)).sort((a, b) => ((a[1].st || {}).t || 0) - ((b[1].st || {}).t || 0));
+    const all = getMuggers(), every = mgEvery().ms;
+    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || Date.now() - m.st.t > every)).sort((a, b) => ((a[1].st || {}).t || 0) - ((b[1].st || {}).t || 0));
     if (!due.length) return;
     let l = null; try { l = JSON.parse(lsGet('cp_mg_lease') || 'null'); } catch {}
     if (l && l.tab !== TAB && Date.now() - l.t < 20000) return;
@@ -944,7 +959,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.15.2';
+  const VERSION = '1.16.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
