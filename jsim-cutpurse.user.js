@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.16.0
+// @version      1.17.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.16.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.17.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -147,7 +147,7 @@ const TS = (() => {
   }
   let err = '';
   // Saved data that can't be rebuilt, versus caches that reload by themselves
-  const KEEP = /^(cp_muglog|cp_muggers|cp_session|cp_me|ths_key|tal_ffkey|tal_ffmax|ths_ffmax|cp_hw|cp_pokermin|cp_pokerffmax|cp_mgfly|cp_code)$/;
+  const KEEP = /^(cp_muglog|cp_muggers|cp_session|cp_me|ths_key|tal_ffkey|tal_ffmax|ths_ffmax|cp_hw|cp_pokermin|cp_pokerffmax|cp_mgfly|cp_budget|cp_code)$/;
   function dropCaches() { ['tal_ff', 'tal_drugs', 'ths_baz', 'ths_bazseen', 'ths_wars', 'cp_abhosp', 'cp_hw_seen', 'cp_hw_fired', 'cp_hw_log', 'cp_pokerleft', 'cp_names'].forEach(c => { try { localStorage.removeItem(c); } catch {} }); }
   // raw = store the string exactly as given; otherwise JSON-encode
   function set(k, v, raw) {
@@ -380,7 +380,7 @@ function mugTag(id, mugs) {
 // (abroad), the flight page (flying) and the out-alert watch's own status check.
 const SESSION_KEY = 'cp_session';   // { country, start, end }
 const getSession = () => { try { return JSON.parse(lsGet(SESSION_KEY)) || null; } catch { return null; } };
-function whereNow() {
+function whereNow(pageOnly) {
   const b = document.body; if (!b) return null;
   const ds = b.dataset || {}, txt = (document.title + ' ' + (b.textContent || '').slice(0, 15000));
   const pretty = c => { c = String(c || '').replace(/[-_]/g, ' ').trim().toLowerCase(); return c === 'uk' ? 'United Kingdom' : c === 'uae' ? 'UAE' : c.replace(/\b\w/g, x => x.toUpperCase()); };
@@ -391,6 +391,7 @@ function whereNow() {
     const hm = txt.match(new RegExp('\\b(' + Object.keys(HOSP_ADJ).join('|') + ') Hospital\\b')), pm = txt.match(/People in ([A-Z][A-Za-z ]+?) active/);
     return { loc: hm ? HOSP_ADJ[hm[1]] : pm ? pm[1].trim() : 'abroad' };
   }
+  if (pageOnly) return null;
   try { const me = JSON.parse(lsGet('cp_hw_me') || 'null'); if (me && Date.now() - me.t < 120000) return { loc: me.loc === 'abroad' ? 'abroad' : me.loc }; } catch {}
   return null;   // can't tell on this page
 }
@@ -450,8 +451,8 @@ function wireMugClear(container, after) {
 
 /* =================== KNOWN MUGGERS (shared) =================== */
 // Players seen on the attack page while you're on it (other attackers on the same target).
-// Their whereabouts are checked from their Torn profile: every 5 minutes in Torn, and while you're abroad every half
-// flight time to that country (a mugger heading your way is still in the air at the next check). At most 12 calls a minute.
+// Their whereabouts are only checked while you're abroad, each timed by flight times so anyone heading your way is
+// seen while still in the air (see mgNextMs). FF scores come from FF Scouter (not the Torn API).
 const MUGGER_KEY = 'cp_muggers';   // key -> { id, name, n, first, last, st: { state, desc, t } }
 const getMuggers = () => { try { return JSON.parse(lsGet(MUGGER_KEY)) || {}; } catch { return {}; } };
 function cpKey() { try { return JSON.parse(lsGet('ths_key') || '""') || lsGet('tal_ffkey') || (PDA_KEY_IN.indexOf('###') === 0 ? '' : PDA_KEY_IN); } catch { return ''; } }
@@ -459,7 +460,7 @@ const getMe = () => { try { return JSON.parse(lsGet('cp_me')) || null; } catch {
 async function loadMe() {
   const me = getMe(); if (me && Date.now() - me.t < 864e5) return me;
   const k = cpKey(); if (!k) return me;
-  try { const j = await (await fetch(`https://api.torn.com/user/?selections=basic&key=${encodeURIComponent(k)}&comment=CutpurseMe`)).json(); if (j && j.player_id) { const v = { id: +j.player_id, name: j.name || '', t: Date.now() }; TS.set('cp_me', v); return v; } } catch {}
+  try { const j = await tornApi(`https://api.torn.com/user/?selections=basic&key=${encodeURIComponent(k)}&comment=CutpurseMe`, 'b'); if (j && j.player_id) { const v = { id: +j.player_id, name: j.name || '', t: Date.now() }; TS.set('cp_me', v); return v; } } catch {}
   return me;
 }
 function addMugger(id, name, why) {
@@ -481,7 +482,7 @@ function muggerPlace(m) {
   const d = String(st.desc || ''), ago = agoShort(st.t);
   if (st.state === 'Abroad') return { text: d + ' · ' + ago + ' ago', where: d.replace(/^In /, '') };
   if (st.state === 'Traveling') { const to = (d.match(/Traveling to (.+)$/) || [])[1]; return { text: d + ' · ' + ago + ' ago', where: to ? to : '', flying: true }; }
-  if (st.state === 'Hospital' && /hospital/i.test(d) && !/^In hospital/i.test(d)) return { text: d + ' · ' + ago + ' ago', where: '' };
+  if (st.state === 'Hospital' && muggerHospCountry(d)) return { text: d + ' · ' + ago + ' ago', where: muggerHospCountry(d) };
   return { text: (st.state === 'Okay' ? 'In Torn' : d || st.state) + ' · ' + ago + ' ago', where: 'Torn' };
 }
 function muggersHTML(here) {
@@ -503,8 +504,8 @@ function muggersHTML(here) {
   };
   const esc2 = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   if (!all.length) return '<div class="cp-mug-empty">None yet. Anyone else seen on the attack page while you are on it is added here.</div>';
-  const ev = mgEvery(), cls = FLY_CLASSES[mgFly()];
-  const how = `<div class="cp-mug-empty" style="font-style:normal">${ev.country ? `Checked every ${ev.min}m in ${esc2(ev.country)} (half the ${cls} flight time)` : 'Checked every 5m (in Torn or flying)'} <button class="cp-mg-fly" type="button" style="padding:1px 7px">Flight: ${cls}</button></div>`;
+  const ab = myAbroad(), cls = FLY_CLASSES[mgFly()];
+  const how = `<div class="cp-mug-empty" style="font-style:normal">${ab ? `In ${esc2(ab)}: each is re-checked in time to see them on the way here (timed by ${cls} flights)` : 'Whereabouts are only checked while you\'re abroad'} <button class="cp-mg-fly" type="button" style="padding:1px 7px">Flight: ${cls}</button></div>`;
   return how + all.slice(0, 40).map(([k, m]) => {
     const pl = muggerPlace(m), same = here && pl.where && pl.where.toLowerCase() === String(here).toLowerCase();
     return `<div class="cp-mug-row" style="display:block${same ? ';background:#4a2a10' : ''}"><a ${m.id ? `href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener"` : ''} style="display:inline">${actDotM(m)}${esc2(m.name)}</a> ${ffBadge(m)}${same ? ' <b style="color:#fbd38d">&#9888; same place as you</b>' : ''}<button class="cp-mg-del" data-k="${esc2(k)}" type="button" style="float:right;padding:0 6px" aria-label="Remove">&times;</button><br><span class="cp-mug-ago" style="width:auto;text-align:left">${esc2(pl.text)} &middot; seen ${m.n || 1}x, last ${agoShort(m.last)} ago${m.muggedYou && m.muggedYou.length ? ` &middot; <b style="color:#feb2b2">mugged you ${m.muggedYou.length}x</b>` : ''}</span></div>`;
@@ -536,17 +537,38 @@ function wireMuggers(container, after) {
 const FLIGHT_MIN = { 'mexico': [26, 18, 13, 8], 'cayman islands': [35, 25, 18, 11], 'canada': [41, 29, 20, 12], 'hawaii': [134, 94, 67, 40], 'united kingdom': [159, 111, 80, 48], 'argentina': [167, 117, 83, 50], 'switzerland': [175, 123, 88, 53], 'japan': [225, 158, 113, 68], 'china': [242, 169, 121, 72], 'uae': [271, 190, 135, 81], 'south africa': [297, 208, 149, 89] };
 const FLY_CLASSES = ['Standard', 'Airstrip', 'Private', 'Business'];
 const mgFly = () => { const v = parseInt(lsGet('cp_mgfly'), 10); return v >= 0 && v <= 3 ? v : 1; };   // default Airstrip
-// How often each known mugger is checked: half the flight time to the country you're in (never under 5 minutes); 5 minutes otherwise
-function mgEvery() {
+// The country you're in ('' in Torn or flying)
+function myAbroad() {
   let c = ''; try { const w = whereNow(); c = w && w.loc; if (c === 'abroad') { const s = getSession(); c = s && !s.end ? s.country : ''; } } catch {}
-  const row = c && FLIGHT_MIN[String(c).toLowerCase()];
-  if (!row) return { ms: 5 * 60000, country: '' };
-  const half = row[mgFly()] / 2;
-  return { ms: Math.max(5, half) * 60000, country: c, min: Math.round(Math.max(5, half)) };
+  return c && FLIGHT_MIN[String(c).toLowerCase()] ? c : '';
+}
+const flightMs = c => { const r = FLIGHT_MIN[String(c || '').toLowerCase()]; return r ? r[mgFly()] * 60000 : 0; };
+// When a mugger next needs checking, from where they were: the earliest they could be in the air to you, plus half
+// that flight (so they're seen "Traveling to ..." before they land). In Torn: half the flight to you.
+// In another country: their flight home first. Never sooner than 5 minutes.
+function mgNextMs(st, here) {
+  const half = Math.max(5 * 60000, flightMs(here) / 2), d = String((st && st.desc) || ''), same = c => String(c).toLowerCase() === String(here).toLowerCase();
+  if (!st) return half;
+  if (st.state === 'Abroad') { const c = d.replace(/^In /, ''); return same(c) ? half : flightMs(c) + half; }
+  if (st.state === 'Traveling') { const to = (d.match(/^Traveling to (.+)$/) || [])[1]; return !to || same(to) || /^torn$/i.test(to) ? half : flightMs(to) + half; }   // they land there, then fly home first
+  if (st.state === 'Hospital') { const c = muggerHospCountry(d); return c && !same(c) ? flightMs(c) + half : half; }
+  return half;
+}
+// "In a Japanese hospital for 20 mins" -> Japan
+function muggerHospCountry(d) { const m = String(d || '').match(/In an? ([A-Z][a-z]+(?: [A-Z][a-z]+)?) hospital/); return m && HOSP_ADJ[m[1]] ? HOSP_ADJ[m[1]] : ''; }
+// Warning line for the abroad panels: known muggers here, and on their way here
+function muggerBanner(country, esc3) {
+  if (!country) return '';
+  const all = muggersIn(country), here = all.filter(m => !muggerPlace(m).flying), coming = all.filter(m => muggerPlace(m).flying);
+  if (!all.length) return '';
+  const names = l => l.slice(0, 5).map(m => esc3(m.name) + (m.id && m.ffv != null ? ' (FF ' + m.ffv.toFixed(2) + ')' : '')).join(', ') + (l.length > 5 ? ' +' + (l.length - 5) : '');
+  return `<div class="landed miss" style="background:#4a2a10;color:#fff;font-weight:700;padding:7px 9px">&#9888; ${here.length ? `Known mugger${here.length === 1 ? '' : 's'} here: ${names(here)}` : ''}${here.length && coming.length ? '<br>' : ''}${coming.length ? `&#9992; On the way here: ${names(coming)}` : ''}</div>`;
 }
 // Known muggers in a country (for the warning line on the People page)
 function muggersIn(country) {
-  return Object.values(getMuggers()).filter(m => { const pl = muggerPlace(m); return pl.where && pl.where.toLowerCase() === String(country).toLowerCase(); });
+  let ffc = {}; try { ffc = JSON.parse(lsGet('tal_ff')) || {}; } catch {}
+  return Object.values(getMuggers()).filter(m => { const pl = muggerPlace(m); return pl.where && pl.where.toLowerCase() === String(country).toLowerCase(); })
+    .map(m => ({ ...m, ffv: m.id && ffc[m.id] && ffc[m.id].ff != null ? +ffc[m.id].ff : null }));
 }
 
 /* =================== SETTINGS MENU STYLES (shared) =================== */
@@ -646,7 +668,32 @@ function hwLog(text) {
     TS.set('cp_hw_log', l.slice(0, 25));
   } catch {}
 }
-const hwCfg = () => { let c = {}; try { c = JSON.parse(lsGet('cp_hw')) || {}; } catch {} return { on: c.on !== false, rate: Math.min(90, Math.max(10, +c.rate || 60)), soon: c.soon !== false }; };
+const hwCfg = () => { let c = {}; try { c = JSON.parse(lsGet('cp_hw')) || {}; } catch {} return { on: c.on !== false, soon: c.soon !== false }; };
+
+/* =================== API BUDGET (every Torn API call goes through here) =================== */
+// Torn allows 100 calls a minute per player, across all keys. Cutpurse counts its own calls over the last minute
+// (all tabs) and stays under your budget (default 85, leaving room for Torn PDA's own calls).
+// Scans and background checks go first; the out-alert watch spends whatever is left.
+const API_LOG = 'cp_apilog';
+const apiBudget = () => { const v = parseInt(lsGet('cp_budget'), 10); return v >= 20 && v <= 100 ? v : 85; };
+function apiRecent() { try { const now = Date.now(); return (JSON.parse(localStorage.getItem(API_LOG) || '[]')).filter(e => now - e.t < 60000); } catch { return []; } }
+function apiHeld() { try { return +localStorage.getItem('cp_apihold') > Date.now(); } catch { return false; } }
+function apiNote(k) { const l = apiRecent(); l.push({ t: Date.now(), k }); try { localStorage.setItem(API_LOG, JSON.stringify(l)); } catch {} }
+// Room for one more call now? (reserve = calls to leave free for others)
+const apiRoom = reserve => !apiHeld() && apiRecent().length < apiBudget() - (reserve || 0);
+// k: 'w' out-alert watch, 's' page scans, 'b' background. Waits (up to 2 minutes) for room in the budget.
+async function tornApi(url, k) {
+  for (let i = 0; i < 240 && !apiRoom(0); i++) await new Promise(r => setTimeout(r, 500));
+  apiNote(k || 'b');
+  const j = await (await fetch(url)).json();
+  if (j && j.error && j.error.code === 5) { try { localStorage.setItem('cp_apihold', String(Date.now() + 20000)); } catch {} }   // Torn says too many: everyone waits 20s
+  return j;
+}
+// For footers: "API 82/85 a min: watch 74 · scans 6 · background 2"
+function apiLine() {
+  const l = apiRecent(), n = k => l.filter(e => e.k === k).length;
+  return `API ${l.length}/${apiBudget()} a min: watch ${n('w')} \u00b7 scans ${n('s')} \u00b7 background ${n('b')}` + (apiHeld() ? ' \u00b7 Torn said too many, pausing' : '');
+}
 guard('HospWatch', function () {
   // Same id for this tab across page changes, so the watch carries straight on when you move between pages
   const TAB = (() => { try { let t = sessionStorage.getItem('cp_hw_tab'); if (!t) { t = Math.random().toString(36).slice(2); sessionStorage.setItem('cp_hw_tab', t); } return t; } catch { return Math.random().toString(36).slice(2); } })();
@@ -701,15 +748,15 @@ guard('HospWatch', function () {
       toast(early ? `⚡ ${p.name} is out early (revived or medded out)` : `✅ ${p.name} is out of hospital`, p.id, early ? 'early' : '');
     });
   }
-  // Where you are (your own status, checked once a minute while there is something to watch)
+  // Where you are: read free from the page (Torn marks every page), otherwise your own status once a minute
   let meBusy = false;
   async function whereAmI(k, now) {
+    try { const w = whereNow(true); if (w && w.loc && w.loc !== 'abroad') { const v = { loc: w.loc, t: now }; const o = J('cp_hw_me', null); if (!o || o.loc !== v.loc || now - o.t > 30000) TS.set('cp_hw_me', v); return v; } } catch {}
     const me = J('cp_hw_me', null);
     if ((me && now - me.t < 60000) || meBusy) return me;
     meBusy = true;
     try {
-      const r = await fetch(`https://api.torn.com/user/?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseWatch`);
-      const j = await r.json();
+      const j = await tornApi(`https://api.torn.com/user/?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseWatch`, 'b');
       if (!j.error) {
         const st2 = j.status || {}, d = String(st2.description || '');
         let loc;
@@ -730,7 +777,7 @@ guard('HospWatch', function () {
     const ab = J('ths_state_ab', null), place = ab && ab.place ? placeOfHospLabel(ab.place) : '';
     return !place || place === me.loc || me.loc === 'abroad' ? ['ths_state_ab'] : [];
   }
-  // Players to watch: self-hosp on the list for where you are, not over your Max FF, Online or Idle, still in hospital
+  // Players to watch: self-hosp on the list for where you are, not over your Max FF, still in hospital
   function pool(now, keys) {
     const ff = J('tal_ff', {}), baz = J('ths_baz', {}), seen = J('cp_hw_seen', {}), outs = J('cp_hw_out', {});
     let maxFF = 3.5; try { const raw = lsGet('ths_ffmax'); if (raw !== null) { const v = parseFloat(raw); maxFF = isNaN(v) ? null : v; } } catch {}
@@ -744,8 +791,10 @@ guard('HospWatch', function () {
       if (ot && ot > (p.seenAt || 0)) continue;                         // already seen leaving
       if (!until || until < now - 60000) continue;                      // timer long gone
       const f = ff[id]; if (maxFF != null && f && f.ff != null && +f.ff > maxFF) continue;
-      const act = String((sn.t && sn.t > ((baz[id] || {}).t || 0) ? sn.act : (baz[id] || {}).activity) || '').toLowerCase();
-      out.push({ id: +id, name: p.name || '#' + id, until, act, online: act === 'online' || act === 'idle' });
+      const newer = sn.t && sn.t > ((baz[id] || {}).t || 0);
+      const act = String((newer ? sn.act : (baz[id] || {}).activity) || '').toLowerCase();
+      const rv = (newer && sn.rv !== undefined ? sn.rv : (baz[id] || {}).revivable) === 1;
+      out.push({ id: +id, name: p.name || '#' + id, until, act, online: act === 'online' || act === 'idle', rv, last: sn.t || 0 });
     }
     return out;
   }
@@ -794,31 +843,43 @@ guard('HospWatch', function () {
     if (busy || now < next) return;
     const k = key(); if (!k) { next = now + 10000; return; }
     // Anything on either list at all? If not, no calls (not even "where am I")
-    if (!pool(now, ['ths_state', 'ths_state_ab']).some(p => p.online)) { TS.set('cp_hw_stat', { watch: 0, calls, outs, err, rate: c.rate, t: now, where: '' }); next = now + 3000; return; }
+    if (!pool(now, ['ths_state', 'ths_state_ab']).length) { TS.set('cp_hw_stat', { watch: 0, off: 0, calls, outs, err, t: now, where: '' }); next = now + 3000; return; }
     if (!lease(now)) { next = now + 2000; return; }
     const me = await whereAmI(k, now);
     const keys = listsFor(me);
-    const list = pool(now, keys);
-    const watch = list.filter(p => p.online && p.until - now > 5000).sort((a, b) => a.id - b.id);
+    const list = pool(now, keys).filter(p => p.until - now > 5000);
     const where = !me ? '' : me.loc === 'flying' ? 'flying: paused' : me.loc === 'Torn' ? "Torn's hospital list" : keys.length ? `${me.loc} hospital list` : `no hospital list for ${me.loc}`;
-    TS.set('cp_hw_stat', { watch: watch.length, calls, outs, err, rate: c.rate, t: now, where });
-    if (!watch.length) { next = now + 3000; return; }
-    const p = watch[i++ % watch.length];
-    busy = true; next = now + 60000 / c.rate;
+    // Tiers: Online/Idle as fast as the budget allows; Offline with revives on (someone else can revive them) every 20s;
+    // other Offline every 90s (to spot them logging on, which moves them up to the fast tier)
+    const t1 = list.filter(p => p.online).sort((a, b) => a.last - b.last);
+    const due = list.filter(p => !p.online && now - p.last >= (p.rv ? 20000 : 90000)).sort((a, b) => (b.rv - a.rv) || (a.last - b.last));
+    TS.set('cp_hw_stat', { watch: t1.length, off: list.length - t1.length, calls, outs, err, t: now, where });
+    if (!t1.length && !due.length) { next = now + 1000; return; }
+    // Leftover budget only: always leave 5 calls a minute free for scans and background checks
+    if (!apiRoom(5)) { next = now + 500; return; }
+    i++;
+    const p = due.length && (!t1.length || i % 3 === 0) ? due[0] : t1[0];   // 1 in 3 calls to the slower tiers when both are waiting
+    busy = true; next = now + 60000 / apiBudget();
     try {
+      apiNote('w');
       const r = await fetch(`https://api.torn.com/user/${p.id}?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseWatch`);
       const j = await r.json();
       calls++;
       if (j.error) {
         err = `API error ${j.error.code}: ${j.error.error}`;
-        if (j.error.code === 5) next = Date.now() + 30000;              // too many requests: wait 30s
+        if (j.error.code === 5) { next = Date.now() + 20000; try { localStorage.setItem('cp_apihold', String(Date.now() + 20000)); } catch {} }   // too many requests: wait
         else if ([1, 2, 10, 13, 16].includes(j.error.code)) next = Date.now() + 120000;
       } else {
         err = '';
-        const s2 = j.status || {}, sn = J('cp_hw_seen', {});
-        sn[p.id] = { until: +s2.until || 0, state: s2.state || '', act: (j.last_action && j.last_action.status) || '', t: Date.now() };
+        const s2 = j.status || {}, sn = J('cp_hw_seen', {}), fac = j.faction || {};
+        const act = (j.last_action && j.last_action.status) || '', rv = j.revivable === undefined ? undefined : +j.revivable;
+        sn[p.id] = { until: +s2.until || 0, state: s2.state || '', act, rv, t: Date.now() };
         for (const id in sn) if (Date.now() - sn[id].t > 6 * 3600e3) delete sn[id];
         TS.set('cp_hw_seen', sn);
+        // Share what we learned with the hospital page, so it doesn't look the same player up again
+        const bz = J('ths_baz', {});
+        bz[p.id] = { ...(bz[p.id] || {}), t: Date.now(), activity: act, lastSeen: (j.last_action && j.last_action.relative) || '', facId: +fac.faction_id || 0, facName: fac.faction_name || '', revivable: rv === undefined ? null : rv };
+        TS.set('ths_baz', bz);
         if (s2.state && s2.state !== 'Hospital') { outs++; outAlert(p, p.until - Date.now() > 20000); }
       }
     } catch (e) { err = 'API: ' + (e.message || e); }
@@ -830,7 +891,7 @@ guard('HospWatch', function () {
 /* =================== MUG LOG FROM THE TORN API (every Torn page) =================== */
 // Torn's attack page no longer shows the result in a way scripts can read, so mugs come from your API:
 // your recent attacks (result "Mugged") and your "money mugged" total for the amount. Attacks where someone
-// mugged YOU add that player to known muggers. Every 2 minutes, one tab at a time. Needs a Limited (or Full) key.
+// mugged YOU add that player to known muggers. Right after each attack page and every 10 minutes, one tab at a time. Needs a Limited (or Full) key.
 guard('MugApi', function () {
   const TAB = (() => { try { return sessionStorage.getItem('cp_hw_tab') || ''; } catch { return ''; } })() || Math.random().toString(36).slice(2);
   const J = (k, d) => { try { const v = lsGet(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
@@ -838,7 +899,7 @@ guard('MugApi', function () {
   async function run(force) {
     if (busy || document.hidden) return;
     const st = J('cp_mugapi', {}), now = Date.now();
-    if (!force && now - (st.chk || 0) < 120000) return;
+    if (!force && now - (st.chk || 0) < 10 * 60000) return;          // every 10 minutes; straight away after an attack page
     if (st.err16 && now - st.err16 < 6 * 3600e3) return;              // key can't see attacks: try again in 6 hours
     const l = J('cp_ma_lease', null); if (l && l.tab !== TAB && now - l.t < 30000) return;
     const k = cpKey(); if (!k) return;
@@ -846,7 +907,7 @@ guard('MugApi', function () {
     try {
       const me = (await loadMe()) || getMe();
       const from = Math.floor((st.from || now - 24 * 3600e3) / 1000) - 60;
-      const j = await (await fetch(`https://api.torn.com/user/?selections=attacks,personalstats&from=${from}&key=${encodeURIComponent(k)}&comment=CutpurseMugs`)).json();
+      const j = await tornApi(`https://api.torn.com/user/?selections=attacks,personalstats&from=${from}&key=${encodeURIComponent(k)}&comment=CutpurseMugs`, 'b');
       const st2 = J('cp_mugapi', {}); st2.chk = Date.now();
       if (j.error) { if (j.error.code === 16) st2.err16 = Date.now(); st2.err = j.error.error; TS.set('cp_mugapi', st2); return; }
       st2.err = ''; st2.err16 = 0;
@@ -889,15 +950,15 @@ guard('MugApi', function () {
     finally { busy = false; }
   }
   // Leaving an attack page: check straight away on the next page
-  try { const a = JSON.parse(lsGet('cp_atk_seen') || 'null'); if (a && Date.now() - a.t < 15 * 60000 && !/sid=attack/i.test(location.search)) setTimeout(() => run(true), 2000); } catch {}
+  try { const a = JSON.parse(lsGet('cp_atk_seen') || 'null'); if (a && Date.now() - a.t < 15 * 60000 && (J('cp_mugapi', {}).chk || 0) < a.t && !/sid=attack/i.test(location.search)) setTimeout(() => run(true), 2000); } catch {}   // once per attack
   setTimeout(() => run(), 4000);
   setInterval(() => run(), 30000);
 });
 
 /* =================== KNOWN MUGGERS: WHEREABOUTS (every Torn page) =================== */
-// Checks each known mugger's Torn status (every 5 minutes, or every half flight time while you're abroad), in one tab at a time.
+// While you're abroad: checks each known mugger when they could next be heading your way (see mgNextMs), one tab at a time.
 guard('MuggerWatch', function () {
-  // One check at a time, at most one every 5 seconds (12 a minute): enough for 60 muggers every 5 minutes
+  // One check at a time, at most one every 5 seconds
   const TAB = (() => { try { return sessionStorage.getItem('cp_hw_tab') || ''; } catch { return ''; } })() || Math.random().toString(36).slice(2);
   let pause = 0, busy = false;
   async function tick() {
@@ -907,18 +968,24 @@ guard('MuggerWatch', function () {
   }
   async function tick2() {
     const k = cpKey(); if (!k) return;
-    const all = getMuggers(), every = mgEvery().ms;
-    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || Date.now() - m.st.t > every)).sort((a, b) => ((a[1].st || {}).t || 0) - ((b[1].st || {}).t || 0));
+    const here = myAbroad(); if (!here) return;                       // only matters while you're abroad
+    const all = getMuggers(), now = Date.now();
+    // Due: never checked for this trip's country, or their next check time has come
+    const due = Object.entries(all).filter(([, m]) => m.id && (!m.st || m.chkFor !== here || now >= (m.next || 0))).sort((a, b) => (a[1].next || 0) - (b[1].next || 0));
     if (!due.length) return;
     let l = null; try { l = JSON.parse(lsGet('cp_mg_lease') || 'null'); } catch {}
     if (l && l.tab !== TAB && Date.now() - l.t < 20000) return;
     TS.set('cp_mg_lease', { tab: TAB, t: Date.now() });
     const [key, m] = due[0];
     try {
-      const j = await (await fetch(`https://api.torn.com/user/${m.id}?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseMuggers`)).json();
-      if (j.error) { pause = Date.now() + (j.error.code === 5 ? 120000 : 600000); return; }
+      const j = await tornApi(`https://api.torn.com/user/${m.id}?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseMuggers`, 'b');
+      if (j.error) { pause = Date.now() + (j.error.code === 5 ? 30000 : 600000); return; }
       const st = j.status || {}, now2 = getMuggers();
-      if (now2[key]) { now2[key].st = { state: st.state || '', desc: String(st.description || '').slice(0, 80), act: (j.last_action && j.last_action.status) || '', t: Date.now() }; if (j.name) now2[key].name = j.name; TS.set(MUGGER_KEY, now2); }
+      if (now2[key]) {
+        now2[key].st = { state: st.state || '', desc: String(st.description || '').slice(0, 80), act: (j.last_action && j.last_action.status) || '', t: Date.now() };
+        now2[key].chkFor = here; now2[key].next = Date.now() + mgNextMs(now2[key].st, here);
+        if (j.name) now2[key].name = j.name; TS.set(MUGGER_KEY, now2);
+      }
     } catch {}
   }
   // FF scores for known muggers (shared FF cache; refreshed every 6 hours)
@@ -959,7 +1026,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.16.0';
+  const VERSION = '1.17.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1071,8 +1138,7 @@ guard('Abroad', function () {
     if (warsA[fid] && Date.now() - warsA[fid].t < 10 * 60000) return;
     await new Promise(res => setTimeout(res, HOSP_GAP_MS));
     try {
-      const r = await fetch(`https://api.torn.com/v2/faction/${fid}/wars?key=${encodeURIComponent(tornKey())}&comment=CutpurseAbroad`);
-      const j = await r.json();
+      const j = await tornApi(`https://api.torn.com/v2/faction/${fid}/wars?key=${encodeURIComponent(tornKey())}&comment=CutpurseAbroad`, 's');
       if (j.error) { hospErr = `API error ${j.error.code}: ${j.error.error}`; return; }
       const w = j.wars || {}, now = Date.now() / 1000;
       const live = x => x && (!x.end || x.end > now) && !x.winner;
@@ -1102,8 +1168,7 @@ guard('Abroad', function () {
       const p = state.players[id];
       if (!p || p.status !== 'Hospital' || isSwiss()) continue;
       try {
-        const r = await fetch(`https://api.torn.com/user/${id}?selections=profile&key=${encodeURIComponent(tornKey())}&comment=CutpurseAbroad`);
-        const j = await r.json();
+        const j = await tornApi(`https://api.torn.com/user/${id}?selections=profile&key=${encodeURIComponent(tornKey())}&comment=CutpurseAbroad`, 's');
         if (j.error) {
           hospErr = `API error ${j.error.code}: ${j.error.error}`;
           if ([1, 2, 5, 10, 13, 16].includes(j.error.code)) { hospQueue = []; break; }
@@ -1164,8 +1229,7 @@ guard('Abroad', function () {
       const id = drugQueue.shift();
       if (!state.players[id] || ffBand(id) === 2) continue;
       try {
-        const r = await fetch(`https://api.torn.com/user/${id}?selections=personalstats&key=${encodeURIComponent(tornKey())}&comment=AbroadDrugs`);
-        const j = await r.json();
+        const j = await tornApi(`https://api.torn.com/user/${id}?selections=personalstats&key=${encodeURIComponent(tornKey())}&comment=AbroadDrugs`, 's');
         if (j.error) {
           drugErr = `API error ${j.error.code}: ${j.error.error}`;
           if ([1, 2, 5, 10, 13, 16].includes(j.error.code)) { drugQueue = []; break; }
@@ -1758,7 +1822,7 @@ guard('Abroad', function () {
       html += `<div class="gap"></div><div class="sec rest"><span>Everyone else</span><span>${rest.length}</span></div>`;
       html += rest.length ? rest.map(row).join('') : '<div class="empty">Nobody else here.</div>';
     }
-    if (mgHere.length) html = `<div class="landed miss" style="background:#4a2a10;font-weight:700">&#9888; Known mugger${mgHere.length === 1 ? '' : 's'} here: ${mgHere.slice(0, 5).map(m => esc(m.name)).join(', ')}${mgHere.length > 5 ? ' +' + (mgHere.length - 5) : ''}</div>` + html;
+    if (mgHere.length) html = muggerBanner(state.country, esc) + html;
     if (searching) {
       html = `<div class="landed">🛬 ${state.pending} just landed · ${state.search.lo === state.search.hi ? 'on page ' + state.search.lo : 'somewhere in pages ' + state.search.lo + '–' + state.search.hi} · tap <b>Find</b></div>` + html;
     } else if (state.searchNote) {
@@ -2349,13 +2413,12 @@ guard('Hospital', function () {
   const SELF_HOSP = /Severe emesis following Ipecac Syrup ingestion|Suffering from an acute hemolytic transfusion reaction/i;
   const isSelfHosp = reason => SELF_HOSP.test(reason);
   const TAP_LOCK_MS = 700;            // one page load per tap
-  const BAZ_TTL = 60 * 1000;          // re-check activity / faction at most once a minute
+  const BAZ_TTL = 10 * 60 * 1000;     // re-check activity / faction / revives every 10 minutes (the out-alert watch keeps them fresher)
   const SEEN_TTL = 15 * 60 * 1000;    // a bazaar you opened counts as checked for 15 minutes
   // Max FF box in the header: hide anyone with an FF score above it (blank = no limit; unknown FF stays visible)
   const maxFF = () => { try { const raw = lsGet('ths_ffmax'); if (raw === null) return 3.5; const v = parseFloat(raw); return isNaN(v) ? null : v; } catch { return 3.5; } };
   const overMax = id => { const m = maxFF(), f = ffCache[id]; return m != null && !!f && f.ff != null && +f.ff > m; };
   const WAR_TTL = 10 * 60 * 1000;     // re-check a faction's wars every 10 minutes
-  const BAZ_GAP_MS = 1500;            // ~40 API calls/min max, well under Torn's 100/min
   // Abroad hospitals keep their own list, so it never mixes with Torn's hospital list
   const ABROAD_AT_START = (() => { try { const t = document.title + ' ' + [...document.querySelectorAll('h4, .content-title, .title-black')].map(e => e.textContent).join(' ') + ' ' + (document.body.textContent || '').slice(0, 20000); const m = t.match(new RegExp('\\b(' + Object.keys(HOSP_ADJ).join('|') + ') Hospital\\b')); return /Travel Home/i.test(t) || !!(m && HOSP_ADJ[m[1]]); } catch { return false; } })();
   const KEY = ABROAD_AT_START ? 'ths_state_ab' : 'ths_state';
@@ -2545,10 +2608,13 @@ guard('Hospital', function () {
   }
 
   /* ---------------- bazaar checks (Torn API) ---------------- */
-  let bazQueue = [], bazRunning = false;
+  let bazQueue = [], bazRunning = false, warQueue = [];
 
   function queueBazaars() {
     const now = Date.now();
+    baz = ls.get('ths_baz', baz);   // includes what the out-alert watch has looked up
+    // Factions learned by the watch still need their war status
+    if (!abroadHosp || warCheckOn()) for (const p of Object.values(state.players)) { const b = baz[p.id]; if (p.self && b && b.facId && !(wars[b.facId] && now - wars[b.facId].t < WAR_TTL) && !warQueue.includes(b.facId)) warQueue.push(b.facId); }
     const want = Object.values(state.players)
       .filter(p => p.self && !overMax(p.id) && (!baz[p.id] || now - baz[p.id].t > BAZ_TTL))
       .map(p => p.id);
@@ -2559,13 +2625,15 @@ guard('Hospital', function () {
   async function runBazQueue() {
     if (bazRunning || !apiKey) return;
     bazRunning = true;
+    while (warQueue.length) { await checkWar(warQueue.shift()); render(); }
     while (bazQueue.length) {
       const id = bazQueue.shift();
       if (!state.players[id]) continue;
+      const fresh0 = ls.get('ths_baz', {})[id];
+      if (fresh0 && Date.now() - fresh0.t < BAZ_TTL) { baz[id] = fresh0; continue; }   // the watch just looked them up
       try {
         // Activity, faction and exact hospital release time (bazaar data is no longer public in the API)
-        const r = await fetch(`https://api.torn.com/user/${id}?selections=profile&key=${encodeURIComponent(apiKey)}&comment=HospScan`);
-        const j = await r.json();
+        const j = await tornApi(`https://api.torn.com/user/${id}?selections=profile&key=${encodeURIComponent(apiKey)}&comment=HospScan`, 's');
         if (j.error) {
           apiErr = `API error ${j.error.code}: ${j.error.error}`;
           if ([1, 2, 5, 10, 13, 16].includes(j.error.code)) { bazQueue = []; break; }  // bad key / rate limit: stop
@@ -2581,14 +2649,14 @@ guard('Hospital', function () {
           const until = j.status && +j.status.until;
           if (until && state.players[id]) { state.players[id].outAt = until * 1000; state.players[id].outExact = true; save(); }   // saved so the out-alert watch on other pages sees the exact time
           apiErr = '';
-          ls.set('ths_baz', baz);
+          { const b2 = ls.get('ths_baz', {}); b2[id] = baz[id]; baz = { ...b2 }; ls.set('ths_baz', b2); }   // merge: the watch writes here too
           if (baz[id].facId && (!abroadHosp || warCheckOn())) await checkWar(baz[id].facId);
         }
       } catch (e) {
         apiErr = 'API: ' + (e.message || e);
       }
       render();
-      await new Promise(res => setTimeout(res, BAZ_GAP_MS));
+      await new Promise(res => setTimeout(res, 300));
     }
     bazRunning = false;
     render();
@@ -2598,10 +2666,8 @@ guard('Hospital', function () {
   let wars = ls.get('ths_wars', {});   // facId -> { war: bool, label, t }
   async function checkWar(fid) {
     if (wars[fid] && Date.now() - wars[fid].t < WAR_TTL) return;
-    await new Promise(res => setTimeout(res, BAZ_GAP_MS));
     try {
-      const r = await fetch(`https://api.torn.com/v2/faction/${fid}/wars?key=${encodeURIComponent(apiKey)}&comment=HospBazaar`);
-      const j = await r.json();
+      const j = await tornApi(`https://api.torn.com/v2/faction/${fid}/wars?key=${encodeURIComponent(apiKey)}&comment=HospBazaar`, 's');
       if (j.error) { apiErr = `API error ${j.error.code}: ${j.error.error}`; return; }
       const w = j.wars || {};
       const now = Date.now() / 1000;
@@ -2706,7 +2772,8 @@ guard('Hospital', function () {
     <div class="cp-set" id="ths-set">
       <div class="cp-row"><span class="cp-lbl">Max FF</span><label class="ffmax"><input id="ths-ffmax" type="number" inputmode="decimal" step="0.1" min="0" placeholder="off" aria-label="Max FF"></label><span class="cp-hint">hide anyone above this</span></div>
       <div class="cp-row"><span class="cp-lbl">Ranked war</span><button id="ths-rw" type="button"></button></div>
-      <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><label class="ffmax"><input id="ths-hwrate" type="number" inputmode="numeric" min="10" max="90" step="5" aria-label="Checks per minute"> /min</label><span class="cp-hint">checks Online/Idle self-hosp on any Torn page</span></div>
+      <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><span class="cp-hint">watches the self-hosp list for where you are, on any Torn page</span></div>
+      <div class="cp-row"><span class="cp-lbl">API budget</span><label class="ffmax"><input id="ths-budget" type="number" inputmode="numeric" min="20" max="100" step="5" aria-label="API calls per minute"> /min</label><span class="cp-hint">all Cutpurse calls; out alerts use what's left. Torn's limit is 100 (PDA uses some)</span></div>
       <div class="cp-row"><span class="cp-lbl">Sound</span><button id="ths-snd" type="button">Test sound</button><span class="cp-hint" id="ths-sndst"></span></div>
       <div class="cp-row"><span class="cp-lbl">30s warning</span><button id="ths-hwsoon" type="button"></button><span class="cp-hint">sound 30 seconds before any self-hosp on the list is out</span></div>
       <div class="cp-row"><span class="cp-lbl">Alert log</span><button id="ths-hwlogbtn" type="button">Show</button><span class="cp-hint">recent alerts and sound status</span></div>
@@ -2752,8 +2819,8 @@ guard('Hospital', function () {
   };
   $('ths-reset').onclick = () => { const o = state.open, rw = state.hideRW; state = fresh(); state.open = o; state.hideRW = rw; save(); ingest(); };
   $('ths-war').onclick = () => { TS.set('cp_abwar', warCheckOn() ? '0' : '1', true); render(); if (warCheckOn()) { for (const id in baz) if (baz[id].facId && !wars[baz[id].facId]) baz[id].t = 0; queueBazaars(); } };
-  $('ths-hw').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: !c.on, rate: c.rate, soon: c.soon }); render(); };
-  $('ths-hwrate').value = hwCfg().rate;
+  $('ths-hw').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: !c.on, soon: c.soon }); render(); };
+  $('ths-budget').value = apiBudget();
   $('ths-snd').onclick = () => { kcPrime(); kaching(); setTimeout(() => { $('ths-sndst').textContent = 'Sound: ' + kcStatus() + '. Heard nothing? Check the phone isn\'t on silent and the volume is up.'; }, 300); };
   const drawLog = () => {
     let l = []; try { l = JSON.parse(lsGet('cp_hw_log') || '[]'); } catch {}
@@ -2763,9 +2830,9 @@ guard('Hospital', function () {
   $('ths-hwlogbtn').onclick = () => { const box = $('ths-hwlog'), on = box.style.display === 'none'; box.style.display = on ? '' : 'none'; $('ths-hwlogbtn').textContent = on ? 'Hide' : 'Show'; if (on) drawLog(); };
   window.addEventListener('storage', e => { if (e.key === 'cp_hw_log' && $('ths-hwlog').style.display !== 'none') drawLog(); });
   setInterval(() => { if ($('ths-hwlog').style.display !== 'none') drawLog(); }, 3000);
-  $('ths-hwsoon').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: c.rate, soon: !c.soon }); render(); if (!c.soon) { try { kaching(true); } catch {} } };
+  $('ths-hwsoon').onclick = () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, soon: !c.soon }); render(); if (!c.soon) { try { kaching(true); } catch {} } };
   $('ths-hwclear').onclick = () => { const o = state.open, rw = state.hideRW, sc = state.showClosed; clearHospLists(); state = fresh(); state.open = o; state.hideRW = rw; state.showClosed = sc; if (abroadHosp) state.place = abroadHosp; save(); render(); $('ths-hwclear').textContent = 'Cleared'; setTimeout(() => { $('ths-hwclear').textContent = 'Clear hospital lists'; }, 2000); };
-  $('ths-hwrate').addEventListener('change', () => { const c = hwCfg(); TS.set('cp_hw', { on: c.on, rate: Math.min(90, Math.max(10, +$('ths-hwrate').value || 60)), soon: c.soon }); $('ths-hwrate').value = hwCfg().rate; render(); });
+  $('ths-budget').addEventListener('change', () => { TS.set('cp_budget', String(Math.min(100, Math.max(20, parseInt($('ths-budget').value, 10) || 85))), true); $('ths-budget').value = apiBudget(); render(); });
   $('ths-rw').onclick = () => { state.hideRW = !state.hideRW; save(); render(); };
   $('ths-closed').onclick = () => { state.showClosed = !state.showClosed; save(); render(); };
   wireDonate(panel);
@@ -2918,13 +2985,14 @@ guard('Hospital', function () {
         if (state.restOpen) html += closed.map(p => row(p, '')).join('');
       }
     }
+    if (abroadHosp) html = muggerBanner(placeOfHospLabel(abroadHosp), esc) + html;
     $('ths-list').innerHTML = html;
     tick();
 
     const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '');
     let hwLine = '';
-    try { const hs = JSON.parse(lsGet('cp_hw_stat') || 'null'), hc = hwCfg(); if (!hc.on) hwLine = 'Out alerts off'; else if (hs && Date.now() - hs.t < 15000) hwLine = `Watching ${hs.watch} online self-hosp${hs.where ? ' (' + hs.where + ')' : ''} · ${hs.rate}/min` + (hs.outs ? ` · ${hs.outs} out` : '') + (hs.err ? ` · ${hs.err}` : ''); } catch {}
-    $('ths-foot').innerHTML = esc(`${state.cycle === 0 ? 'First loop' : 'Loop ' + (state.cycle + 1)} · page ${pg} of ${total}${pending} · v${SCRIPT_VERSION}`) + (hwLine ? '<br>&#128065; ' + esc(hwLine) : '') +
+    try { const hs = JSON.parse(lsGet('cp_hw_stat') || 'null'), hc = hwCfg(); if (!hc.on) hwLine = 'Out alerts off'; else if (hs && Date.now() - hs.t < 15000) hwLine = `Watching ${hs.watch} online${hs.off ? ' + ' + hs.off + ' offline' : ''} self-hosp${hs.where ? ' (' + hs.where + ')' : ''}` + (hs.outs ? ` · ${hs.outs} out` : '') + (hs.err ? ` · ${hs.err}` : ''); } catch {}
+    $('ths-foot').innerHTML = esc(`${state.cycle === 0 ? 'First loop' : 'Loop ' + (state.cycle + 1)} · page ${pg} of ${total}${pending} · v${SCRIPT_VERSION}`) + (hwLine ? '<br>&#128065; ' + esc(hwLine) : '') + '<br>&#128225; ' + esc(apiLine()) +
       (apiErr ? `<br><span class="err">${esc(apiErr)}</span>` : '') +
       (ffErr ? `<br><span class="err">${esc(ffErr)}</span>` : '') +
       (TS.err ? `<br><span class="err">${esc(TS.err)}</span>` : '');
