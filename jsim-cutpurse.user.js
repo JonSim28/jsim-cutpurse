@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.17.3
+// @version      1.17.4
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.17.3';   // keep in step with @version above
+const SCRIPT_VERSION = '1.17.4';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -1027,7 +1027,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.17.3';
+  const VERSION = '1.17.4';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1804,10 +1804,10 @@ guard('Abroad', function () {
     const bestMug = id => Math.max(0, ...((mugs[id] && mugs[id].mugs) || []).map(m => m.a || 0));
     const lastMugT = id => { const l = (mugs[id] && mugs[id].mugs) || []; return l.length ? l[l.length - 1].t : 0; };
     const MUG_SHOW_MIN = 500000;   // only players you've mugged for over $500k get the section
-    const onLog = p => bestMug(p.id) > MUG_SHOW_MIN;
+    const onLog = p => bestMug(p.id) > MUG_SHOW_MIN && now - lastMugT(p.id) >= 3 * 3600e3;   // not mugged in the last 3 hours
     const logged = list.filter(p => onLog(p) && !p.isNew).sort((a, b) => (bestMug(b.id) - bestMug(a.id)) || (lastMugT(b.id) - lastMugT(a.id)));
     const logOpen = state.logOpen !== false;
-    const logSection = logged.length ? `<div class="sec mugd" id="tal-loghead"><span>${logOpen ? '▾' : '▸'} &#128176; On your mug log · over $500k · biggest first</span><span>${logged.length}</span></div>` + (logOpen ? logged.map(row).join('') : '') : '';
+    const logSection = logged.length ? `<div class="sec mugd" id="tal-loghead"><span>${logOpen ? '▾' : '▸'} &#128176; On your mug log · over $500k · not in last 3h</span><span>${logged.length}</span></div>` + (logOpen ? logged.map(row).join('') : '') : '';
     const fresh = list.filter(p => p.isNew);
     const byRehab = (a, b) => ((drugs[b.id] && drugs[b.id].rehab != null ? drugs[b.id].rehab : -1) - (drugs[a.id] && drugs[a.id].rehab != null ? drugs[a.id].rehab : -1));
     const rest = list.filter(p => !p.isNew && !isSelfHere(p) && !onLog(p));   // everyone else
