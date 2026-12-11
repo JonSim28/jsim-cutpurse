@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.17.0
+// @version      1.17.1
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.17.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.17.1';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -373,7 +373,8 @@ function mugTag(id, mugs) {
   if (!r || !r.mugs || !r.mugs.length) return '';
   const last = r.mugs[r.mugs.length - 1];
   const n = r.mugs.length;
-  return `<span class="cp-mug" title="Mugged ${n} time${n === 1 ? '' : 's'}">&#128176; ${fmtMoney(last.a)} &middot; ${agoShort(last.t)} ago${n > 1 ? ' &middot; x' + n : ''}</span>`;
+  const best = Math.max(0, ...r.mugs.map(m => m.a || 0));
+  return `<span class="cp-mug" title="Mugged ${n} time${n === 1 ? '' : 's'}">&#128176; ${fmtMoney(last.a)} &middot; ${agoShort(last.t)} ago${n > 1 ? ' &middot; x' + n : ''}${n > 1 && best > (last.a || 0) ? ' &middot; best ' + fmtMoney(best) : ''}</span>`;
 }
 /* ---- Trip sessions: from landing in a country until you leave it ---- */
 // Torn marks every page: data-abroad / data-traveling / data-country on <body>. Fallbacks: the "Travel Home" button
@@ -1026,7 +1027,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.17.0';
+  const VERSION = '1.17.1';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1575,6 +1576,7 @@ guard('Abroad', function () {
   #tal .sec{position:sticky;top:0;z-index:1;padding:6px 9px;font:700 11px Arial;letter-spacing:.4px;text-transform:uppercase;display:flex;justify-content:space-between}
   #tal .sec.new{background:#22543d;color:#c6f6d5;border-bottom:2px solid #38a169;cursor:pointer;user-select:none}
   #tal .sec.rest{background:#2d2d2d;color:#bbb;border-bottom:1px solid #444}
+  #tal .sec.mugd{background:#5f4b0f;color:#fefcbf;border-bottom:2px solid #d69e2e;cursor:pointer;user-select:none}
   #tal .empty{padding:8px 9px;color:#777;font-style:italic}
   #tal .row .name{font-weight:700;font-size:13px}
   #tal .row .sub{display:block;margin-top:2px}
@@ -1658,6 +1660,7 @@ guard('Abroad', function () {
   };
   panel.querySelector('#tal-list').addEventListener('click', e => {
     if (e.target.closest('#tal-newhead')) { state.newOpen = state.newOpen === false; save(); render(); }
+    if (e.target.closest('#tal-loghead')) { state.logOpen = state.logOpen === false; save(); render(); }
   });
   toggle.onclick = () => { state.open = !state.open; save(); render(); };
   panel.querySelector('#tal-reset').onclick = () => { const o = state.open, m = state.mode; state = fresh(detectCountry()); state.open = o; state.mode = m; ingestedOnce = false; save(); ingest(); };
@@ -1797,9 +1800,16 @@ guard('Abroad', function () {
     const selfSection = selfHere.length
       ? `<div class="gap"></div><div class="sec selfh"><span>&#127973; Self-hosp here</span><span>${selfHere.length}</span></div>` + selfHere.map(selfRow).join('')
       : '';
-    const fresh = list.filter(p => p.isNew);
+    // Players on your mug log: their own section at the top, biggest mug first
+    const bestMug = id => Math.max(0, ...((mugs[id] && mugs[id].mugs) || []).map(m => m.a || 0));
+    const lastMugT = id => { const l = (mugs[id] && mugs[id].mugs) || []; return l.length ? l[l.length - 1].t : 0; };
+    const onLog = p => !!(mugs[p.id] && mugs[p.id].mugs && mugs[p.id].mugs.length);
+    const logged = list.filter(onLog).sort((a, b) => (bestMug(b.id) - bestMug(a.id)) || (lastMugT(b.id) - lastMugT(a.id)));
+    const logOpen = state.logOpen !== false;
+    const logSection = logged.length ? `<div class="sec mugd" id="tal-loghead"><span>${logOpen ? '▾' : '▸'} &#128176; On your mug log · biggest first</span><span>${logged.length}</span></div>` + (logOpen ? logged.map(row).join('') : '') + '<div class="gap"></div>' : '';
+    const fresh = list.filter(p => p.isNew && !onLog(p));
     const byRehab = (a, b) => ((drugs[b.id] && drugs[b.id].rehab != null ? drugs[b.id].rehab : -1) - (drugs[a.id] && drugs[a.id].rehab != null ? drugs[a.id].rehab : -1));
-    const rest = list.filter(p => !p.isNew && !isSelfHere(p));
+    const rest = list.filter(p => !p.isNew && !isSelfHere(p) && !onLog(p));
     if (isSwiss()) rest.sort(byRehab);
     const newOpen = state.newOpen !== false;
     let html = '';
@@ -1807,12 +1817,13 @@ guard('Abroad', function () {
       html = '<div class="empty">Tap Next to start building the list.</div>';
     } else if (!state.baselineDone) {
       // First loop: plain list, nobody highlighted
-      html += selfSection;
-      const others = list.filter(p => !isSelfHere(p));
+      html += logSection + selfSection;
+      const others = list.filter(p => !isSelfHere(p) && !onLog(p));
       if (isSwiss()) others.sort(byRehab);
       html += `<div class="sec rest"><span>Everyone here</span><span>${others.length}</span></div>`;
       html += others.map(row).join('');
     } else {
+      html += logSection;
       html += `<div class="sec new" id="tal-newhead"><span>${newOpen ? '▾' : '▸'} 🛬 New arrivals</span><span>${fresh.length}</span></div>`;
       if (newOpen) {
         html += fresh.length ? fresh.map(row).join('')
