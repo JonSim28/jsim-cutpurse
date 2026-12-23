@@ -19,4 +19,14 @@ To release an update: raise `@version` (and `SCRIPT_VERSION`) in `jsim-cutpurse.
 
 To release an update: raise `@version` (and `VERSION`) in `jsim-hustle.user.js` and push to `main`.
 
+## J_Sim Hold 'Em or Fold 'Em
+
+*Every hand, one clear call.* Poker advisor for Torn's Hold'em tables: win chance, pot odds, and a suggested action and bet size. It only reads the open table; it never clicks or sends anything to Torn.
+
+- `jsim-holdem.user.js` is the live script, fetched by members' loaders from
+  `https://raw.githubusercontent.com/JonSim28/jsim-cutpurse/main/jsim-holdem.user.js`.
+- `holdem-loader.user.js` is the loader each member installs once.
+
+To release an update: raise `@version` (and `VERSION`) in `jsim-holdem.user.js` and push to `main`.
+
 No API keys are kept in this repository. Each player's keys stay on their own device.
