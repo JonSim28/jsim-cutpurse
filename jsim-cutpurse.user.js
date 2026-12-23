@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.17.4
+// @version      1.17.5
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.17.4';   // keep in step with @version above
+const SCRIPT_VERSION = '1.17.5';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -1027,7 +1027,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.17.4';
+  const VERSION = '1.17.5';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1223,10 +1223,53 @@ guard('Abroad', function () {
     runDrugQueue();
   }
 
+  // Torn's API can now return personal stats for a list of players in one call. Try that first (20 at a time);
+  // if Torn rejects it or the reply can't be matched to players, fall back to one call each and remember that for a day.
+  const PS_BATCH = 20;
+  const psMode = () => { try { const m = JSON.parse(localStorage.getItem('cp_psbatch') || 'null'); return m && m.mode === 'single' && Date.now() - m.t > 864e5 ? null : m; } catch { return null; } };
+  const setPsMode = mode => { try { localStorage.setItem('cp_psbatch', JSON.stringify({ mode, t: Date.now() })); } catch {} };
+  function psFor(j, id) {   // one player's stats out of a batch reply, whatever its shape
+    if (!j || typeof j !== 'object') return null;
+    if (j[id] && typeof j[id] === 'object') return j[id];
+    for (const k of ['personalstats', 'users', 'players', 'data']) {
+      const v = j[k]; if (!v || typeof v !== 'object') continue;
+      if (Array.isArray(v)) { const hit = v.find(x => x && +(x.player_id ?? x.user_id ?? x.id) === +id); if (hit) return hit; }
+      else if (v[id] && typeof v[id] === 'object') return v[id];
+    }
+    return null;
+  }
+  async function drugBatch(ids) {   // true = handled
+    try {
+      const j = await tornApi(`https://api.torn.com/user/${ids.join(',')}?selections=personalstats&stat=rehabs,xantaken&key=${encodeURIComponent(tornKey())}&comment=AbroadDrugs`, 's');
+      if (j.error && [2, 5, 10, 13, 16].includes(j.error.code)) { drugErr = `API error ${j.error.code}: ${j.error.error}`; drugQueue = []; return true; }
+      if (j.error) { setPsMode('single'); return false; }
+      let got = 0;
+      for (const id of ids) {
+        const ps = psFor(j, id), rehab = ps ? findStat(ps, ['rehabs']) : undefined;
+        if (rehab === undefined) continue;
+        drugs[id] = { xan: findStat(ps, ['xantaken', 'xanax']), rehab, t: Date.now() }; got++;
+      }
+      if (!got) { setPsMode('single'); return false; }
+      setPsMode('batch'); drugErr = ''; saveDrugs();
+      for (const id of ids) if (!drugs[id] || Date.now() - drugs[id].t > 60000) drugQueue.push(id);   // anyone missing from the reply: one by one
+      return true;
+    } catch (e) { drugErr = 'API: ' + (e.message || e); return true; }
+  }
   async function runDrugQueue() {
     if (drugRunning) return;
     drugRunning = true;
     while (drugQueue.length && isSwiss()) {
+      if (drugQueue.length > 1 && (!psMode() || psMode().mode === 'batch')) {
+        const ids = [], rest = [];
+        for (const x of drugQueue) (ids.length < PS_BATCH && state.players[x] && ffBand(x) !== 2 && !(drugs[x] && Date.now() - drugs[x].t < 60000) ? ids : rest).push(x);
+        if (ids.length > 1) {
+          drugQueue = rest;
+          if (!(await drugBatch(ids))) drugQueue = ids.concat(drugQueue);   // not supported: put them back for one-by-one
+          render();
+          await new Promise(res => setTimeout(res, DRUG_GAP_MS));
+          continue;
+        }
+      }
       const id = drugQueue.shift();
       if (!state.players[id] || ffBand(id) === 2) continue;
       try {
@@ -1849,7 +1892,7 @@ guard('Abroad', function () {
       (oldCopy ? ' · an old copy of this script is still installed, please delete it' : '');
     panel.querySelector('#tal-foot').innerHTML = esc(footText) +
       (ffErr ? `<br><span class="err">${esc(ffErr)}</span>` : !ffKey ? '<br>Add your key under "FF key" to see FF stats.' : '') +
-      (isSwiss() && drugQueue.length ? `<br>Loading rehabs: ${drugQueue.length} left` : '') +
+      (isSwiss() && drugQueue.length ? `<br>Loading rehabs: ${drugQueue.length} left${psMode() && psMode().mode === 'batch' ? ` (${PS_BATCH} per call)` : psMode() && psMode().mode === 'single' ? ' (1 per call: Torn did not accept a batch)' : ''}` : '') +
       (hospQueue.length ? `<br>Checking hospital reasons: ${hospQueue.length} left` : '') +
       (hospErr ? `<br><span class="err">${esc(hospErr)}</span>` : '') +
       (isSwiss() && drugErr ? `<br><span class="err">${esc(drugErr)}</span>` : '') +
