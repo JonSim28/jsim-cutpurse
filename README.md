@@ -21,7 +21,7 @@ To release an update: raise `@version` (and `VERSION`) in `jsim-hustle.user.js` 
 
 ## J_Sim Hold 'Em or Fold 'Em
 
-*Every hand, one clear call.* Poker advisor for Torn's Hold'em tables: win chance, pot odds, and a suggested action and bet size. It only reads the open table; it never clicks or sends anything to Torn.
+*Every hand, one clear call.* Poker advisor for Torn's Hold'em tables: win chance, pot odds, and a suggested action and bet size, adjusted to how each opponent plays. Reads come from the table log, stay in the browser tab, and reset when you change tables. It only reads the open table; it never clicks or sends anything to Torn.
 
 - `jsim-holdem.user.js` is the live script, fetched by members' loaders from
   `https://raw.githubusercontent.com/JonSim28/jsim-cutpurse/main/jsim-holdem.user.js`.
