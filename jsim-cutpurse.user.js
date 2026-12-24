@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.17.6
+// @version      1.18.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.17.6';   // keep in step with @version above
+const SCRIPT_VERSION = '1.18.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -1029,7 +1029,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.17.6';
+  const VERSION = '1.18.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2621,6 +2621,18 @@ guard('Hospital', function () {
     return [...seen.values()];
   }
 
+  /* ---------------- self-hosped again ---------------- */
+  // Setting (Settings > Re-hosps): when someone on the list goes back into hospital for a new stay, take them off the
+  // list (and out of the out-alert watch) until you reset the list. Remembered for 12 hours.
+  const rehospRemove = () => { try { return lsGet('cp_rehosp') === '1'; } catch { return false; } };
+  function tidyRehosp(now) {
+    state.gone = state.gone || {}; state.removed = state.removed || {};
+    for (const id in state.gone) if (now - state.gone[id].t > 12 * 3600e3) delete state.gone[id];
+    for (const id in state.removed) if (now - state.removed[id] > 12 * 3600e3) delete state.removed[id];
+  }
+  function markGone(id, outAt) { state.gone = state.gone || {}; if (outAt) state.gone[id] = { t: Date.now(), outAt }; }
+  function removeRehosp(id, now) { state.removed = state.removed || {}; state.removed[id] = now; delete state.players[id]; if (state.gone) delete state.gone[id]; }
+
   /* ---------------- merging ---------------- */
   function ingest() {
     const pg = pager();
@@ -2639,13 +2651,18 @@ guard('Hospital', function () {
     const now = Date.now();
     const onPage = readPlayers();
     const ids = new Set(onPage.map(p => p.id));
+    tidyRehosp(now);
     for (const p of onPage) {
       if (!p.self) { delete state.players[p.id]; continue; }   // only self-hosp players are kept (saves storage)
+      if (state.removed[p.id]) continue;                         // self-hosped again: removed from this list
       const old = state.players[p.id];
       const secs = parseSecs(p.time);
       // The page only shows minutes ("1h 2m"). Keep the exact time from the API once we have it,
       // unless the page time has moved by more than 90s (e.g. they went back into hospital)
       const pageOut = secs > 0 ? now + secs * 1000 : 0;
+      // Back in hospital for a new stay: a release time well after the one we knew (while listed, or since they left)
+      const knownOut = (old && old.outAt) || (state.gone[p.id] && state.gone[p.id].outAt) || 0;
+      if (rehospRemove() && knownOut && pageOut > knownOut + 120000) { removeRehosp(p.id, now); continue; }
       const keepExact = old && old.outExact && old.outAt && (!pageOut || Math.abs(old.outAt - pageOut) < 90000);
       const outAt = keepExact ? old.outAt : pageOut || (old && old.outAt) || 0;
       state.players[p.id] = { ...p, lastCycle: state.cycle, seenAt: now, outAt, outExact: !!keepExact };
@@ -2653,7 +2670,7 @@ guard('Hospital', function () {
     // Anyone previously listed on this page but missing now has left hospital
     for (const id in state.players) {
       const p = state.players[id];
-      if (p.page === page && !ids.has(+id)) delete state.players[id];
+      if (p.page === page && !ids.has(+id)) { markGone(id, p.outAt); delete state.players[id]; }
     }
     for (const p of onPage) if (state.players[p.id]) state.players[p.id].page = page;
 
@@ -2761,9 +2778,23 @@ guard('Hospital', function () {
     location.reload();
   }
 
+  // Back to the last page (where the soonest-out players are) to start going through the list again
+  function lastPage() {
+    if (locked) return;
+    const pg = pager();
+    if (!pg || pg.last <= 1 || pg.current === pg.last) return;
+    locked = true;
+    setTimeout(() => { locked = false; render(); }, TAP_LOCK_MS);
+    render();
+    const el = pg.byNum.get(pg.last);
+    if (el) { el.click(); return; }
+    location.hash = `#start=${(pg.last - 1) * 50}`;
+  }
+
   /* ---------------- UI ---------------- */
   const style = document.createElement('style');
   style.textContent = `
+  #ths-last{position:fixed;right:10px;bottom:200px;z-index:99992;border:0;border-radius:16px;background:#2b6cb0;color:#fff;font:600 12px Arial;padding:7px 11px;box-shadow:0 2px 6px #0007}
   #ths-next{position:fixed;right:10px;bottom:80px;z-index:99992;width:72px;height:72px;border-radius:50%;border:0;background:#2b6cb0;color:#fff;font:700 13px Arial;box-shadow:0 3px 10px #0008;touch-action:manipulation}
   #ths-next:disabled{background:#4a5568}
   #ths-toggle{position:fixed;right:10px;bottom:160px;z-index:99992;border:0;border-radius:16px;background:#333;color:#fff;font:600 12px Arial;padding:7px 11px;box-shadow:0 2px 6px #0007}
@@ -2822,6 +2853,8 @@ guard('Hospital', function () {
 
   const btn = Object.assign(document.createElement('button'), { id: 'ths-next' });
   const toggle = Object.assign(document.createElement('button'), { id: 'ths-toggle' });
+  const lastBtn = Object.assign(document.createElement('button'), { id: 'ths-last', type: 'button', textContent: '\u23EE Last page' });
+  lastBtn.onclick = lastPage;
   const panel = Object.assign(document.createElement('div'), { id: 'ths' });
   panel.innerHTML = `
     ${brandHTML('Catch the cash before it&#39;s banked')}<header><b id="ths-title"></b><button class="cp-gear" id="ths-gear" type="button" aria-expanded="false">&#9881; Settings</button></header>
@@ -2837,6 +2870,7 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl"></span><button id="ths-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">Torn's and abroad; stops the watch</span></div>
       <div class="cp-row" id="ths-warrow"><span class="cp-lbl">War check</span><button id="ths-war" type="button"></button><span class="cp-hint">abroad only</span></div>
       <div class="cp-row"><span class="cp-lbl">Closed</span><button id="ths-closed" type="button"></button><span class="cp-hint">closed or no bazaar</span></div>
+      <div class="cp-row"><span class="cp-lbl">Re-hosps</span><button id="ths-rehosp" type="button"></button><span class="cp-hint">when someone self-hosps again: take them off the list (until Reset list)</span></div>
       <div class="cp-row"><span class="cp-lbl">API key</span><button id="ths-keybtn" type="button">Change key</button></div>
       <div class="keyrow" id="ths-keyrow"><input id="ths-key" type="password" autocomplete="off" placeholder="Torn API key (Public is enough)"><button id="ths-keysave" type="button">Save</button></div>
       <div class="cp-row"><span class="cp-lbl">List</span><button id="ths-reset" type="button">Reset list</button></div>
@@ -2850,7 +2884,7 @@ guard('Hospital', function () {
     </div>
     <div class="list" id="ths-list"></div>
     <div class="foot" id="ths-foot"></div>${donateHTML()}`;
-  document.body.append(panel, toggle, btn);
+  document.body.append(panel, toggle, btn, lastBtn);
 
   const $ = id => panel.querySelector('#' + id);
   const keyRow = $('ths-keyrow');
@@ -2890,6 +2924,7 @@ guard('Hospital', function () {
   $('ths-hwclear').onclick = () => { const o = state.open, rw = state.hideRW, sc = state.showClosed; clearHospLists(); state = fresh(); state.open = o; state.hideRW = rw; state.showClosed = sc; if (abroadHosp) state.place = abroadHosp; save(); render(); $('ths-hwclear').textContent = 'Cleared'; setTimeout(() => { $('ths-hwclear').textContent = 'Clear hospital lists'; }, 2000); };
   $('ths-budget').addEventListener('change', () => { TS.set('cp_budget', String(Math.min(100, Math.max(20, parseInt($('ths-budget').value, 10) || 85))), true); $('ths-budget').value = apiBudget(); render(); });
   $('ths-rw').onclick = () => { state.hideRW = !state.hideRW; save(); render(); };
+  $('ths-rehosp').onclick = () => { TS.set('cp_rehosp', rehospRemove() ? '0' : '1', true); render(); };
   $('ths-closed').onclick = () => { state.showClosed = !state.showClosed; save(); render(); };
   wireDonate(panel);
   const ffIn = $('ths-ffmax');
@@ -2972,6 +3007,9 @@ guard('Hospital', function () {
     $('ths-rw').closest('.cp-row').style.display = abroadHosp && !warCheckOn() ? 'none' : '';
     const cBtn = $('ths-closed');
     cBtn.textContent = state.showClosed ? 'Shown' : 'Hidden';
+    $('ths-rehosp').textContent = rehospRemove() ? 'Remove' : 'Keep';
+    const nRemoved = Object.keys(state.removed || {}).length;
+    lastBtn.style.display = total > 1 && pg !== total ? '' : 'none';
 
     $('ths-title').textContent = abroadHosp ? `${abroadHosp} · self-hosp · ${selfCount}` : `Self-hosp · ${selfCount} · open: ${hot.length}`;
 
@@ -3045,7 +3083,7 @@ guard('Hospital', function () {
     $('ths-list').innerHTML = html;
     tick();
 
-    const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '');
+    const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '') + (nRemoved ? ` · ${nRemoved} removed (self-hosped again)` : '');
     let hwLine = '';
     try { const hs = JSON.parse(lsGet('cp_hw_stat') || 'null'), hc = hwCfg(); if (!hc.on) hwLine = 'Out alerts off'; else if (hs && Date.now() - hs.t < 15000) hwLine = `Watching ${hs.watch} online${hs.off ? ' + ' + hs.off + ' offline' : ''} self-hosp${hs.where ? ' (' + hs.where + ')' : ''}` + (hs.outs ? ` · ${hs.outs} out` : '') + (hs.err ? ` · ${hs.err}` : ''); } catch {}
     $('ths-foot').innerHTML = esc(`${state.cycle === 0 ? 'First loop' : 'Loop ' + (state.cycle + 1)} · page ${pg} of ${total}${pending} · v${SCRIPT_VERSION}`) + (hwLine ? '<br>&#128065; ' + esc(hwLine) : '') + '<br>&#128225; ' + esc(apiLine()) +
@@ -3075,12 +3113,12 @@ guard('Hospital', function () {
     const now = Date.now();
     let changed = false;
     // Exact release times read by the out-alert watch
-    try { const snW = JSON.parse(lsGet('cp_hw_seen') || '{}'); for (const id in snW) { const pl = state.players[id], w = snW[id]; if (pl && w.until && w.state === 'Hospital' && w.t > (pl.seenAt || 0) - 600000 && pl.outAt !== w.until * 1000 && (!pl.outAt || Math.abs(pl.outAt - w.until * 1000) < 6 * 3600e3)) { pl.outAt = w.until * 1000; pl.outExact = true; changed = true; } } } catch {}
+    try { const snW = JSON.parse(lsGet('cp_hw_seen') || '{}'); for (const id in snW) { const pl = state.players[id], w = snW[id]; if (pl && w.until && w.state === 'Hospital' && w.t > (pl.seenAt || 0) - 600000 && pl.outAt !== w.until * 1000 && (!pl.outAt || Math.abs(pl.outAt - w.until * 1000) < 6 * 3600e3)) { if (rehospRemove() && pl.outAt && w.until * 1000 > pl.outAt + 120000) { removeRehosp(id, now); changed = true; continue; } pl.outAt = w.until * 1000; pl.outExact = true; changed = true; } } } catch {}
     // Out early (seen by the out-alert watch): show OUT now
     try { const outsW = JSON.parse(lsGet('cp_hw_out') || '{}'); for (const id in outsW) { const pl = state.players[id], ot = outsW[id] && (outsW[id].t || outsW[id]); if (pl && ot > (pl.seenAt || 0) && (!pl.outAt || pl.outAt > ot)) { pl.outAt = ot; changed = true; } } } catch {}
     for (const id in state.players) {
       const o = state.players[id].outAt;
-      if (o && now - o > 60000) { delete state.players[id]; changed = true; }
+      if (o && now - o > 60000) { markGone(id, o); delete state.players[id]; changed = true; }
     }
     if (changed) { save(); render(); }
   }, 1000);
@@ -3088,7 +3126,7 @@ guard('Hospital', function () {
   /* ---------------- watch for page changes ---------------- */
   let t;
   new MutationObserver(muts => {
-    if (muts.every(m => panel.contains(m.target) || m.target === btn || m.target === toggle)) return;
+    if (muts.every(m => panel.contains(m.target) || m.target === btn || m.target === toggle || m.target === lastBtn)) return;
     clearTimeout(t);
     t = setTimeout(ingest, 250);
   }).observe(main(), { childList: true, subtree: true });
