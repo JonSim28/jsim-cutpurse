@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.17.5
+// @version      1.17.6
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.17.5';   // keep in step with @version above
+const SCRIPT_VERSION = '1.17.6';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -783,7 +783,9 @@ guard('HospWatch', function () {
     const ff = J('tal_ff', {}), baz = J('ths_baz', {}), seen = J('cp_hw_seen', {}), outs = J('cp_hw_out', {});
     let maxFF = 3.5; try { const raw = lsGet('ths_ffmax'); if (raw !== null) { const v = parseFloat(raw); maxFF = isNaN(v) ? null : v; } } catch {}
     const all = {};
-    for (const k of keys) { const sObj = J(k, null); if (sObj && sObj.players) for (const id in sObj.players) { const p = sObj.players[id]; if (p && p.self) all[id] = p; } }
+    // Torn's hospital list: only players in "Bazaar open" (seen open in the last 15 minutes, as the list shows them). Abroad: all self-hosp.
+    const bs = J('ths_bazseen', {}), bazOpen = id => { const v = bs[id]; return !!(v && v.open && now - v.t < 15 * 60000); };
+    for (const k of keys) { const sObj = J(k, null); if (sObj && sObj.players) for (const id in sObj.players) { const p = sObj.players[id]; if (p && p.self && (k !== 'ths_state' || bazOpen(id))) all[id] = p; } }
     const out = [];
     for (const id in all) {
       const p = all[id], sn = seen[id] || {};
@@ -1027,7 +1029,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.17.5';
+  const VERSION = '1.17.6';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2826,7 +2828,7 @@ guard('Hospital', function () {
     <div class="cp-set" id="ths-set">
       <div class="cp-row"><span class="cp-lbl">Max FF</span><label class="ffmax"><input id="ths-ffmax" type="number" inputmode="decimal" step="0.1" min="0" placeholder="off" aria-label="Max FF"></label><span class="cp-hint">hide anyone above this</span></div>
       <div class="cp-row"><span class="cp-lbl">Ranked war</span><button id="ths-rw" type="button"></button></div>
-      <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><span class="cp-hint">watches the self-hosp list for where you are, on any Torn page</span></div>
+      <div class="cp-row"><span class="cp-lbl">Out alerts</span><button id="ths-hw" type="button"></button><span class="cp-hint">in Torn: only players with an open bazaar; abroad: all self-hosp. Works on any Torn page</span></div>
       <div class="cp-row"><span class="cp-lbl">API budget</span><label class="ffmax"><input id="ths-budget" type="number" inputmode="numeric" min="20" max="100" step="5" aria-label="API calls per minute"> /min</label><span class="cp-hint">all Cutpurse calls; out alerts use what's left. Torn's limit is 100 (PDA uses some)</span></div>
       <div class="cp-row"><span class="cp-lbl">Sound</span><button id="ths-snd" type="button">Test sound</button><span class="cp-hint" id="ths-sndst"></span></div>
       <div class="cp-row"><span class="cp-lbl">30s warning</span><button id="ths-hwsoon" type="button"></button><span class="cp-hint">sound 30 seconds before any self-hosp on the list is out</span></div>
