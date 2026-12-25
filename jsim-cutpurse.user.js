@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.19.0
+// @version      1.20.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.19.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.20.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -572,6 +572,63 @@ function muggersIn(country) {
     .map(m => ({ ...m, ffv: m.id && ffc[m.id] && ffc[m.id].ff != null ? +ffc[m.id].ff : null }));
 }
 
+/* =================== JOB CHECK: 7-star clothing store = 75% mug protection (shared) =================== */
+// A player's job comes free with every profile call Cutpurse already makes (hospital lists, out-alert watch).
+// The company's star rating needs one call per company (cached for a day), and only for clothing store workers.
+const CLOTHING_TYPE = 5;                 // Torn company type: Clothing Store
+const JOB_TTL = 24 * 3600e3;
+const getJobs = () => { try { return JSON.parse(lsGet('cp_jobs')) || {}; } catch { return {}; } };
+const getComps = () => { try { return JSON.parse(lsGet('cp_comps')) || {}; } catch { return {}; } };
+// Save the job out of a Torn profile reply
+function noteJob(id, j) {
+  if (!id || !j || typeof j !== 'object') return;
+  const jb = j.job || {}, cid = +jb.company_id || 0;
+  const jobs = getJobs(), old = jobs[id];
+  const v = { cid, ctype: jb.company_type != null ? +jb.company_type : (cid ? null : 0), t: Date.now() };
+  if (old && old.cid === v.cid && old.ctype === v.ctype && Date.now() - old.t < 3600e3) return;   // nothing new
+  jobs[id] = v;
+  for (const k in jobs) if (Date.now() - jobs[k].t > 3 * JOB_TTL) delete jobs[k];
+  TS.set('cp_jobs', jobs);
+}
+const jobFresh = id => { const v = getJobs()[id]; return !!(v && Date.now() - v.t < JOB_TTL); };
+// Company star ratings, one call per company, in the background (low priority: leaves room for the out-alert watch)
+let compQ = [], compBusy = false;
+function wantComp(cid) {
+  if (!cid) return;
+  const c = getComps()[cid]; if (c && Date.now() - c.t < JOB_TTL) return;
+  if (!compQ.includes(cid)) compQ.push(cid);
+  if (!compBusy) runComps();
+}
+async function runComps() {
+  compBusy = true;
+  try {
+    while (compQ.length) {
+      const cid = compQ.shift(), k = cpKey(); if (!k) break;
+      const c0 = getComps()[cid]; if (c0 && Date.now() - c0.t < JOB_TTL) continue;
+      for (let i = 0; i < 120 && !apiRoom(15); i++) await new Promise(r => setTimeout(r, 500));
+      try {
+        const j = await tornApi(`https://api.torn.com/company/${cid}?selections=profile&key=${encodeURIComponent(k)}&comment=CutpurseJobs`, 's');
+        if (j.error) { if ([2, 5, 10, 13, 16].includes(j.error.code)) break; continue; }
+        const co = j.company || {}, all = getComps();
+        all[cid] = { stars: +co.rating || 0, type: +co.company_type || 0, name: String(co.name || '').slice(0, 40), t: Date.now() };
+        for (const x in all) if (Date.now() - all[x].t > 3 * JOB_TTL) delete all[x];
+        TS.set('cp_comps', all);
+      } catch {}
+      await new Promise(r => setTimeout(r, 400));
+    }
+  } finally { compBusy = false; }
+}
+// What to show for a player: '' (no protection / not known), or a tag. ask = allowed to look the company up now.
+function jobTag(id, ask) {
+  const jb = getJobs()[id]; if (!jb || !jb.cid) return '';
+  const c = getComps()[jb.cid];
+  const type = jb.ctype != null ? jb.ctype : c ? c.type : null;
+  if (type != null && type !== CLOTHING_TYPE) return '';
+  if (!c || Date.now() - c.t > JOB_TTL) { if (ask) wantComp(jb.cid); return type === CLOTHING_TYPE ? '<span class="cp-job" style="background:#4a4a4a">&#128085; Clothing store &middot; stars&hellip;</span>' : ''; }
+  if (c.type !== CLOTHING_TYPE) return '';
+  return c.stars >= 7 ? `<span class="cp-job" title="${c.stars}-star clothing store: mugs take 75% less">&#128737; ${c.stars}&#9733; clothing &middot; 75% mug protection</span>` : '';
+}
+
 /* =================== SETTINGS MENU STYLES (shared) =================== */
 const SETTINGS_CSS = `.cp-gear{background:#2d3b35!important;color:#e6f2ec!important;border:0;border-radius:4px;padding:4px 9px!important;font:700 11px Arial!important}
 .cp-gear.on{background:#006a4e!important}
@@ -593,6 +650,7 @@ const SETTINGS_CSS = `.cp-gear{background:#2d3b35!important;color:#e6f2ec!import
 .cp-mug-row .cp-mug-ago{color:#999;font-weight:400;width:54px;text-align:right}
 .cp-mug-empty{color:#999;font-size:11px;font-style:italic}
 .cp-mug-clear,.cp-store-free{align-self:flex-start;margin-top:4px}
+.cp-job{display:inline-block;margin-left:5px;padding:1px 5px;border-radius:3px;background:#9b2c2c;color:#fff;font:700 10px Arial;vertical-align:1px;white-space:nowrap}
 .cp-mg-ff{display:inline-block;padding:1px 5px;border-radius:3px;color:#fff;font:700 10px Arial;vertical-align:1px}
 .cp-set .cp-del{padding:2px 8px;margin-left:4px}
 .cp-peek{cursor:pointer;text-decoration:underline dotted!important}`;
@@ -883,6 +941,7 @@ guard('HospWatch', function () {
         const bz = J('ths_baz', {});
         bz[p.id] = { ...(bz[p.id] || {}), t: Date.now(), activity: act, lastSeen: (j.last_action && j.last_action.relative) || '', facId: +fac.faction_id || 0, facName: fac.faction_name || '', revivable: rv === undefined ? null : rv };
         TS.set('ths_baz', bz);
+        noteJob(p.id, j);
         if (s2.state && s2.state !== 'Hospital') { outs++; outAlert(p, p.until - Date.now() > 20000); }
       }
     } catch (e) { err = 'API: ' + (e.message || e); }
@@ -1029,7 +1088,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.19.0';
+  const VERSION = '1.20.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -1212,6 +1271,38 @@ guard('Abroad', function () {
     if (max != null && +f.ff > max) return 2;    // over the limit: ignore
     return 0;                                    // within the limit: first
   };
+  /* ---------------- Job check (7-star clothing store = 75% mug protection) ---------------- */
+  // One profile call per player (kept for a day), low priority so the out-alert watch keeps its share.
+  // Order: players on your mug log, new arrivals, then everyone else. Anyone over your Max FF is skipped.
+  let jobQueue = [], jobRunning = false;
+  function queueJobs() {
+    if (!tornKey()) return;
+    const mugs = getMugs(), onLog = id => !!(mugs[id] && mugs[id].mugs && mugs[id].mugs.length);
+    const want = Object.values(state.players).filter(p => !jobFresh(p.id) && ffBand(p.id) !== 2).map(p => p.id);
+    jobQueue = [...new Set(jobQueue.concat(want))].filter(id => state.players[id] && !jobFresh(id) && ffBand(id) !== 2);
+    const pr = id => onLog(id) ? 0 : (state.players[id] && state.players[id].afterBaseline && !state.players[id].seenAgain) ? 1 : 2;
+    jobQueue.sort((a, b) => pr(a) - pr(b));
+    runJobs();
+  }
+  async function runJobs() {
+    if (jobRunning) return;
+    jobRunning = true;
+    try {
+      while (jobQueue.length) {
+        const id = jobQueue.shift();
+        if (!state.players[id] || jobFresh(id)) continue;
+        for (let i = 0; i < 120 && !apiRoom(15); i++) await new Promise(r => setTimeout(r, 500));
+        try {
+          const j = await tornApi(`https://api.torn.com/user/${id}?selections=profile&key=${encodeURIComponent(tornKey())}&comment=CutpurseJobs`, 's');
+          if (j.error) { if ([1, 2, 5, 10, 13, 16].includes(j.error.code)) { jobQueue = []; break; } continue; }
+          noteJob(id, j);
+        } catch {}
+        render();
+        await new Promise(r => setTimeout(r, 500));
+      }
+    } finally { jobRunning = false; render(); }
+  }
+
   function queueDrugs() {
     if (!isSwiss() || !tornKey()) return;
     const now = Date.now();
@@ -1542,6 +1633,7 @@ guard('Abroad', function () {
     queueFF();
     queueDrugs();
     queueHosp();
+    queueJobs();
   }
 
   /* ---------------- the button ---------------- */
@@ -1805,7 +1897,7 @@ guard('Abroad', function () {
     const row = p => `
       <div class="row ${p.isNew ? 'new' : ''}">
         <div class="grow">
-          <a class="name" href="/profiles.php?XID=${p.id}">${esc(p.name)}</a>${ffTag(p.id)}${mugTag(p.id, mugs)}
+          <a class="name" href="/profiles.php?XID=${p.id}">${esc(p.name)}</a>${ffTag(p.id)}${mugTag(p.id, mugs)}${jobTag(p.id, true)}
           <span class="meta sub">${actDot(p.activity)}${p.level ? 'Level ' + esc(p.level) : 'Level ?'}${p.status === 'Hospital' ? ' · <span class="hosp">In hospital</span>' : p.status ? ' · ' + esc(p.status) : ''}${p.isNew ? ' · arrived ' + ago(now - p.firstSeen) + ' ago' : ''}</span>
           ${drugLine(p.id)}
         </div>
@@ -1894,6 +1986,7 @@ guard('Abroad', function () {
       (oldCopy ? ' · an old copy of this script is still installed, please delete it' : '');
     panel.querySelector('#tal-foot').innerHTML = esc(footText) +
       (ffErr ? `<br><span class="err">${esc(ffErr)}</span>` : !ffKey ? '<br>Add your key under "FF key" to see FF stats.' : '') +
+      (jobQueue.length ? `<br>Checking jobs: ${jobQueue.length} left` : '') +
       (isSwiss() && drugQueue.length ? `<br>Loading rehabs: ${drugQueue.length} left${psMode() && psMode().mode === 'batch' ? ` (${PS_BATCH} per call)` : psMode() && psMode().mode === 'single' ? ' (1 per call: Torn did not accept a batch)' : ''}` : '') +
       (hospQueue.length ? `<br>Checking hospital reasons: ${hospQueue.length} left` : '') +
       (hospErr ? `<br><span class="err">${esc(hospErr)}</span>` : '') +
@@ -2724,6 +2817,7 @@ guard('Hospital', function () {
           if (until && state.players[id]) { state.players[id].outAt = until * 1000; state.players[id].outExact = true; save(); }   // saved so the out-alert watch on other pages sees the exact time
           apiErr = '';
           { const b2 = ls.get('ths_baz', {}); b2[id] = baz[id]; baz = { ...b2 }; ls.set('ths_baz', b2); }   // merge: the watch writes here too
+          noteJob(id, j);
           if (baz[id].facId && (!abroadHosp || warCheckOn())) await checkWar(baz[id].facId);
         }
       } catch (e) {
@@ -3053,6 +3147,7 @@ guard('Hospital', function () {
           <a class="name" href="/profiles.php?XID=${p.id}" target="_blank" rel="noopener">${esc(p.name)}</a>${ffTag(p.id)}${cdTag(p)}${bazTag(p)}${mugTag(p.id, mugs)}
           <span class="meta">${actTag(p)}${p.level ? ' · Level ' + esc(p.level) : ''} · ${/ipecac/i.test(p.reason) ? 'Ipecac' : 'Blood bag'}${baz[p.id] && baz[p.id].revivable === 1 ? ' · <span class="revon">Revives on</span>' : baz[p.id] && baz[p.id].revivable === 0 ? ' · <span class="revoff">Revives off</span>' : ''}</span>
           <span class="meta">${warTag(p)}</span>
+          ${(() => { const jt = jobTag(p.id, !!abroadHosp || bazState(p.id) === 'open'); return jt && (abroadHosp || bazState(p.id) === 'open') ? '<span class="meta" style="white-space:normal">' + jt + '</span>' : ''; })()}
         </div>
         <div class="btns">
           <a class="btn atk" href="/loader.php?sid=attack&user2ID=${p.id}" target="_blank" rel="noopener">Attack</a>
