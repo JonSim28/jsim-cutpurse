@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.18.0
+// @version      1.18.1
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.18.0';   // keep in step with @version above
+const SCRIPT_VERSION = '1.18.1';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -1029,7 +1029,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.18.0';
+  const VERSION = '1.18.1';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2825,6 +2825,7 @@ guard('Hospital', function () {
   #ths .revon{color:#9ae6b4;font-weight:700}
   #ths .revoff{color:#999}
   #ths .mark{display:flex;gap:4px}
+  #ths .rm{display:inline-block;margin-left:6px;width:26px;height:22px;border:0;border-radius:4px;background:#3a3a3a;color:#ccc;font:700 15px Arial;line-height:20px;padding:0;vertical-align:1px;cursor:pointer}
   #ths .mark button{flex:1;border:0;border-radius:3px;padding:3px 0;font:700 12px Arial;color:#fff;background:#2d3748}
   #ths .mark button[data-mark="open"]{background:#276749}
   #ths .mark button[data-mark="none"]{background:#4a5568}
@@ -2870,7 +2871,7 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl"></span><button id="ths-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">Torn's and abroad; stops the watch</span></div>
       <div class="cp-row" id="ths-warrow"><span class="cp-lbl">War check</span><button id="ths-war" type="button"></button><span class="cp-hint">abroad only</span></div>
       <div class="cp-row"><span class="cp-lbl">Closed</span><button id="ths-closed" type="button"></button><span class="cp-hint">closed or no bazaar</span></div>
-      <div class="cp-row"><span class="cp-lbl">Re-hosps</span><button id="ths-rehosp" type="button"></button><span class="cp-hint">when someone self-hosps again: take them off the list (until Reset list)</span></div>
+      <div class="cp-row"><span class="cp-lbl">Re-hosps</span><button id="ths-rehosp" type="button"></button><span class="cp-hint">when someone self-hosps again: take them off the list. &times; next to a name removes anyone. Reset list brings them back</span></div>
       <div class="cp-row"><span class="cp-lbl">API key</span><button id="ths-keybtn" type="button">Change key</button></div>
       <div class="keyrow" id="ths-keyrow"><input id="ths-key" type="password" autocomplete="off" placeholder="Torn API key (Public is enough)"><button id="ths-keysave" type="button">Save</button></div>
       <div class="cp-row"><span class="cp-lbl">List</span><button id="ths-reset" type="button">Reset list</button></div>
@@ -2935,6 +2936,8 @@ guard('Hospital', function () {
     ffInT = setTimeout(() => { TS.set('ths_ffmax', ffIn.value.trim(), true); render(); queueBazaars(); }, 300);
   });
   $('ths-list').addEventListener('click', e => {
+    const rmB = e.target.closest('[data-rm]');
+    if (rmB) { tidyRehosp(Date.now()); removeRehosp(rmB.dataset.rm, Date.now()); save(); render(); return; }   // off the list and the out-alert watch until Reset list
     const mk = e.target.closest('[data-mark]');
     if (mk) {
       const all = ls.get('ths_bazseen', {});
@@ -3049,7 +3052,7 @@ guard('Hospital', function () {
     const row = (p, cls) => `
       <div class="row ${cls}">
         <div class="grow">
-          <a class="name" href="/profiles.php?XID=${p.id}" target="_blank" rel="noopener">${esc(p.name)}</a>${ffTag(p.id)}${cdTag(p)}${bazTag(p)}${mugTag(p.id, mugs)}
+          <a class="name" href="/profiles.php?XID=${p.id}" target="_blank" rel="noopener">${esc(p.name)}</a><button class="rm" type="button" data-rm="${p.id}" aria-label="Remove ${esc(p.name)} from the list">&times;</button>${ffTag(p.id)}${cdTag(p)}${bazTag(p)}${mugTag(p.id, mugs)}
           <span class="meta">${actTag(p)}${p.level ? ' · Level ' + esc(p.level) : ''} · ${/ipecac/i.test(p.reason) ? 'Ipecac' : 'Blood bag'}${baz[p.id] && baz[p.id].revivable === 1 ? ' · <span class="revon">Revives on</span>' : baz[p.id] && baz[p.id].revivable === 0 ? ' · <span class="revoff">Revives off</span>' : ''}</span>
           <span class="meta">${warTag(p)}</span>
         </div>
@@ -3083,7 +3086,7 @@ guard('Hospital', function () {
     $('ths-list').innerHTML = html;
     tick();
 
-    const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '') + (nRemoved ? ` · ${nRemoved} removed (self-hosped again)` : '');
+    const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '') + (nRemoved ? ` · ${nRemoved} removed (Reset list brings them back)` : '');
     let hwLine = '';
     try { const hs = JSON.parse(lsGet('cp_hw_stat') || 'null'), hc = hwCfg(); if (!hc.on) hwLine = 'Out alerts off'; else if (hs && Date.now() - hs.t < 15000) hwLine = `Watching ${hs.watch} online${hs.off ? ' + ' + hs.off + ' offline' : ''} self-hosp${hs.where ? ' (' + hs.where + ')' : ''}` + (hs.outs ? ` · ${hs.outs} out` : '') + (hs.err ? ` · ${hs.err}` : ''); } catch {}
     $('ths-foot').innerHTML = esc(`${state.cycle === 0 ? 'First loop' : 'Loop ' + (state.cycle + 1)} · page ${pg} of ${total}${pending} · v${SCRIPT_VERSION}`) + (hwLine ? '<br>&#128065; ' + esc(hwLine) : '') + '<br>&#128225; ' + esc(apiLine()) +
