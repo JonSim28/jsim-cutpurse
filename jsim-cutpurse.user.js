@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         J_Sim Cutpurse
 // @namespace    jsim-cutpurse
-// @version      1.18.1
+// @version      1.19.0
 // @description  Catch the cash before it's banked. Abroad: every page in one list, new arrivals flagged, FF Scouter stats, rehab counts in Switzerland. Hospital: self-hosp players (Ipecac / blood bag) with countdowns, activity, faction war status and the bazaars you have checked.
 // @license      MIT
 // @match        https://www.torn.com/index.php*
@@ -17,7 +17,7 @@
 // ==/UserScript==
 (function () {
 'use strict';
-const SCRIPT_VERSION = '1.18.1';   // keep in step with @version above
+const SCRIPT_VERSION = '1.19.0';   // keep in step with @version above
 // Run once the page body exists (some apps inject scripts very early)
 // Torn PDA swaps the placeholder below for your key, but only inside the installed script.
 // When Cutpurse is started by the auto-updating loader, the loader hands the key over as __cpPdaKey.
@@ -130,7 +130,7 @@ const TS = (() => {
     trimMap('ths_baz', hard ? H / 2 : 2 * H, 1000);
     trimMap('ths_bazseen', hard ? H / 2 : 2 * H, 1000);
     trimMap('ths_wars', hard ? H / 2 : 2 * H, 500);
-    trimMap('cp_muglog', hard ? 30 * 24 * H : 90 * 24 * H, hard ? 500 : 2000);
+    // The mug log is never trimmed: it is kept for good (see KEEP)
     trimMap('cp_abhosp', hard ? H / 2 : 6 * H, 500);
     trimMap('cp_pokerleft', hard ? H / 2 : 6 * H, 200);
     trimMap('cp_names', hard ? 7 * 24 * H : 21 * 24 * H, hard ? 800 : 2000);
@@ -173,7 +173,7 @@ const TS = (() => {
         const k = sk.slice(FB.length), v = sessionStorage.getItem(sk);
         if (k === 'cp_muglog') {   // merge mugs rather than overwrite: other tabs may have logged some too
           let a = {}, b = {}; try { a = JSON.parse(localStorage.getItem(k)) || {}; } catch {} try { b = JSON.parse(v) || {}; } catch {}
-          for (const id in b) { const ma = (a[id] && a[id].mugs) || [], seen = new Set(ma.map(m => m.t)); a[id] = { ...(a[id] || {}), ...b[id], mugs: ma.concat((b[id].mugs || []).filter(m => !seen.has(m.t))).sort((x, y) => x.t - y.t).slice(-10) }; }
+          for (const id in b) { const ma = (a[id] && a[id].mugs) || [], seen = new Set(ma.map(m => m.t)); a[id] = { ...(a[id] || {}), ...b[id], mugs: ma.concat((b[id].mugs || []).filter(m => !seen.has(m.t))).sort((x, y) => x.t - y.t) }; }
           if (set(k, a)) {} 
         } else set(k, v, true);
       }
@@ -438,7 +438,7 @@ function mugLogHTML(mugs) {
     sesLine = `<div class="cp-mug-sum">${ses.end ? 'Last session' : 'This session'} (${esc2(ses.country)}, ${ses.end ? hm(ses.start) + '–' + hm(ses.end) : 'since ' + hm(ses.start)}): <b>${inS.length}</b> mug${inS.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(sTot)}</b></div>`;
   }
   const atkLine = attackCheckin();
-  return sesLine + atkLine + `<div class="cp-mug-sum">Last 7 days: <b>${week.length}</b> mug${week.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(total)}</b></div>` +
+  return sesLine + atkLine + `<div class="cp-mug-sum">Last 7 days: <b>${week.length}</b> mug${week.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(total)}</b></div>` + `<div class="cp-mug-sum">All time: <b>${all.length}</b> mug${all.length === 1 ? '' : 's'} &middot; <b>${fmtMoney(all.reduce((t, m) => t + (m.a || 0), 0))}</b></div>` +
     all.slice(0, 12).map(m => `<div class="cp-mug-row"><a href="/profiles.php?XID=${m.id}" target="_blank" rel="noopener">${esc2(m.name)}</a><span>${fmtMoney(m.a)}</span><span class="cp-mug-ago">${agoShort(m.t)} ago</span></div>`).join('') +
     `<button class="cp-mug-clear" type="button">Clear mug log</button>`;
 }
@@ -934,7 +934,7 @@ guard('MugApi', function () {
           if (a.defender_name) rec.name = a.defender_name;
           if (rec.mugs.some(m => Math.abs(m.t - t) < 180000)) return;        // already logged (e.g. read from the attack page)
           const amt = gained != null ? (i === mine.length - 1 ? gained - Math.round(gained / mine.length) * (mine.length - 1) : Math.round(gained / mine.length)) : null;
-          rec.mugs.push({ a: amt, t }); rec.mugs.sort((x, y) => x.t - y.t); rec.mugs = rec.mugs.slice(-10); rec.t = Date.now();
+          rec.mugs.push({ a: amt, t }); rec.mugs.sort((x, y) => x.t - y.t); rec.t = Date.now();
           log[id] = rec;
         });
         TS.set(MUG_KEY, log);
@@ -1029,7 +1029,7 @@ guard('Abroad', function () {
     const el = document.getElementById(id);
     if (el) { el.remove(); oldCopy = true; }
   }
-  const VERSION = '1.18.1';
+  const VERSION = '1.19.0';
 
   /* ---------------- settings ---------------- */
   const TAP_LOCK_MS = 700;     // one page load per tap; blocks accidental double taps
@@ -2026,7 +2026,7 @@ guard('Attack', function () {
         rec.name = m[2];
         const same = rec.mugs.find(x => Math.abs(x.t - when) < 5 * 60000);
         if (same) { if (same.a === amt) return; same.a = amt; }       // fix the amount the API worked out
-        else { rec.mugs.push({ a: amt, t: when }); rec.mugs.sort((x, y) => x.t - y.t); rec.mugs = rec.mugs.slice(-10); }
+        else { rec.mugs.push({ a: amt, t: when }); rec.mugs.sort((x, y) => x.t - y.t); }
         rec.t = Date.now(); log[pid] = rec; TS.set(MUG_KEY, log);
       });
     } catch {}
@@ -2085,7 +2085,6 @@ guard('Attack', function () {
     const last = rec.mugs[rec.mugs.length - 1];
     if (last && Date.now() - last.t < 120000 && last.a === amt) return;   // same mug seen twice
     rec.mugs.push({ a: amt, t: Date.now() });
-    rec.mugs = rec.mugs.slice(-10);
     rec.t = Date.now();
     log[id] = rec;
     TS.set(MUG_KEY, log);
@@ -2622,16 +2621,18 @@ guard('Hospital', function () {
   }
 
   /* ---------------- self-hosped again ---------------- */
-  // Setting (Settings > Re-hosps): when someone on the list goes back into hospital for a new stay, take them off the
-  // list (and out of the out-alert watch) until you reset the list. Remembered for 12 hours.
-  const rehospRemove = () => { try { return lsGet('cp_rehosp') === '1'; } catch { return false; } };
+  // Setting (Settings > Re-hosps, on by default): when someone on the list goes back into hospital for a new stay, take
+  // them off the list (and out of the out-alert watch). When you reach their page again they come back as a new entry,
+  // with their bazaar check started over (the old one is from before they went back in).
+  const rehospRemove = () => { try { return lsGet('cp_rehosp') !== '0'; } catch { return true; } };   // on unless switched off
   function tidyRehosp(now) {
     state.gone = state.gone || {}; state.removed = state.removed || {};
     for (const id in state.gone) if (now - state.gone[id].t > 12 * 3600e3) delete state.gone[id];
     for (const id in state.removed) if (now - state.removed[id] > 12 * 3600e3) delete state.removed[id];
   }
   function markGone(id, outAt) { state.gone = state.gone || {}; if (outAt) state.gone[id] = { t: Date.now(), outAt }; }
-  function removeRehosp(id, now) { state.removed = state.removed || {}; state.removed[id] = now; delete state.players[id]; if (state.gone) delete state.gone[id]; }
+  function forgetBazaar(id) { const all = ls.get('ths_bazseen', {}); if (all[id]) { delete all[id]; ls.set('ths_bazseen', all); seen = all; } }
+  function removeRehosp(id, now) { forgetBazaar(id);  state.removed = state.removed || {}; state.removed[id] = now; delete state.players[id]; if (state.gone) delete state.gone[id]; }
 
   /* ---------------- merging ---------------- */
   function ingest() {
@@ -2654,15 +2655,15 @@ guard('Hospital', function () {
     tidyRehosp(now);
     for (const p of onPage) {
       if (!p.self) { delete state.players[p.id]; continue; }   // only self-hosp players are kept (saves storage)
-      if (state.removed[p.id]) continue;                         // self-hosped again: removed from this list
-      const old = state.players[p.id];
+      let old = state.players[p.id];
+      const wasRemoved = !!state.removed[p.id]; delete state.removed[p.id];   // reached their page again: back on the list
       const secs = parseSecs(p.time);
       // The page only shows minutes ("1h 2m"). Keep the exact time from the API once we have it,
       // unless the page time has moved by more than 90s (e.g. they went back into hospital)
       const pageOut = secs > 0 ? now + secs * 1000 : 0;
       // Back in hospital for a new stay: a release time well after the one we knew (while listed, or since they left)
       const knownOut = (old && old.outAt) || (state.gone[p.id] && state.gone[p.id].outAt) || 0;
-      if (rehospRemove() && knownOut && pageOut > knownOut + 120000) { removeRehosp(p.id, now); continue; }
+      if (wasRemoved || (rehospRemove() && knownOut && pageOut > knownOut + 120000)) { forgetBazaar(p.id); delete state.gone[p.id]; old = null; }   // a new stay: start them over
       const keepExact = old && old.outExact && old.outAt && (!pageOut || Math.abs(old.outAt - pageOut) < 90000);
       const outAt = keepExact ? old.outAt : pageOut || (old && old.outAt) || 0;
       state.players[p.id] = { ...p, lastCycle: state.cycle, seenAt: now, outAt, outExact: !!keepExact };
@@ -2825,7 +2826,6 @@ guard('Hospital', function () {
   #ths .revon{color:#9ae6b4;font-weight:700}
   #ths .revoff{color:#999}
   #ths .mark{display:flex;gap:4px}
-  #ths .rm{display:inline-block;margin-left:6px;width:26px;height:22px;border:0;border-radius:4px;background:#3a3a3a;color:#ccc;font:700 15px Arial;line-height:20px;padding:0;vertical-align:1px;cursor:pointer}
   #ths .mark button{flex:1;border:0;border-radius:3px;padding:3px 0;font:700 12px Arial;color:#fff;background:#2d3748}
   #ths .mark button[data-mark="open"]{background:#276749}
   #ths .mark button[data-mark="none"]{background:#4a5568}
@@ -2871,7 +2871,7 @@ guard('Hospital', function () {
       <div class="cp-row"><span class="cp-lbl"></span><button id="ths-hwclear" type="button">Clear hospital lists</button><span class="cp-hint">Torn's and abroad; stops the watch</span></div>
       <div class="cp-row" id="ths-warrow"><span class="cp-lbl">War check</span><button id="ths-war" type="button"></button><span class="cp-hint">abroad only</span></div>
       <div class="cp-row"><span class="cp-lbl">Closed</span><button id="ths-closed" type="button"></button><span class="cp-hint">closed or no bazaar</span></div>
-      <div class="cp-row"><span class="cp-lbl">Re-hosps</span><button id="ths-rehosp" type="button"></button><span class="cp-hint">when someone self-hosps again: take them off the list. &times; next to a name removes anyone. Reset list brings them back</span></div>
+      <div class="cp-row"><span class="cp-lbl">Re-hosps</span><button id="ths-rehosp" type="button"></button><span class="cp-hint">when someone self-hosps again: off the list until you reach their page again (then back, bazaar unchecked)</span></div>
       <div class="cp-row"><span class="cp-lbl">API key</span><button id="ths-keybtn" type="button">Change key</button></div>
       <div class="keyrow" id="ths-keyrow"><input id="ths-key" type="password" autocomplete="off" placeholder="Torn API key (Public is enough)"><button id="ths-keysave" type="button">Save</button></div>
       <div class="cp-row"><span class="cp-lbl">List</span><button id="ths-reset" type="button">Reset list</button></div>
@@ -2936,8 +2936,6 @@ guard('Hospital', function () {
     ffInT = setTimeout(() => { TS.set('ths_ffmax', ffIn.value.trim(), true); render(); queueBazaars(); }, 300);
   });
   $('ths-list').addEventListener('click', e => {
-    const rmB = e.target.closest('[data-rm]');
-    if (rmB) { tidyRehosp(Date.now()); removeRehosp(rmB.dataset.rm, Date.now()); save(); render(); return; }   // off the list and the out-alert watch until Reset list
     const mk = e.target.closest('[data-mark]');
     if (mk) {
       const all = ls.get('ths_bazseen', {});
@@ -3052,7 +3050,7 @@ guard('Hospital', function () {
     const row = (p, cls) => `
       <div class="row ${cls}">
         <div class="grow">
-          <a class="name" href="/profiles.php?XID=${p.id}" target="_blank" rel="noopener">${esc(p.name)}</a><button class="rm" type="button" data-rm="${p.id}" aria-label="Remove ${esc(p.name)} from the list">&times;</button>${ffTag(p.id)}${cdTag(p)}${bazTag(p)}${mugTag(p.id, mugs)}
+          <a class="name" href="/profiles.php?XID=${p.id}" target="_blank" rel="noopener">${esc(p.name)}</a>${ffTag(p.id)}${cdTag(p)}${bazTag(p)}${mugTag(p.id, mugs)}
           <span class="meta">${actTag(p)}${p.level ? ' · Level ' + esc(p.level) : ''} · ${/ipecac/i.test(p.reason) ? 'Ipecac' : 'Blood bag'}${baz[p.id] && baz[p.id].revivable === 1 ? ' · <span class="revon">Revives on</span>' : baz[p.id] && baz[p.id].revivable === 0 ? ' · <span class="revoff">Revives off</span>' : ''}</span>
           <span class="meta">${warTag(p)}</span>
         </div>
@@ -3086,7 +3084,7 @@ guard('Hospital', function () {
     $('ths-list').innerHTML = html;
     tick();
 
-    const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '') + (nRemoved ? ` · ${nRemoved} removed (Reset list brings them back)` : '');
+    const pending = ` · ${selfCount} self-hosp shown` + (hiddenFF ? ` · ${hiddenFF} hidden (FF over ${maxFF()})` : '') + (hiddenRW ? ` · ${hiddenRW} hidden (ranked war)` : '') + (!state.showClosed && closed.length ? ` · ${closed.length} closed hidden` : '') + (bazQueue.length ? ` · loading details ${bazQueue.length}` : '') + (nRemoved ? ` · ${nRemoved} self-hosped again (back when you reach their page)` : '');
     let hwLine = '';
     try { const hs = JSON.parse(lsGet('cp_hw_stat') || 'null'), hc = hwCfg(); if (!hc.on) hwLine = 'Out alerts off'; else if (hs && Date.now() - hs.t < 15000) hwLine = `Watching ${hs.watch} online${hs.off ? ' + ' + hs.off + ' offline' : ''} self-hosp${hs.where ? ' (' + hs.where + ')' : ''}` + (hs.outs ? ` · ${hs.outs} out` : '') + (hs.err ? ` · ${hs.err}` : ''); } catch {}
     $('ths-foot').innerHTML = esc(`${state.cycle === 0 ? 'First loop' : 'Loop ' + (state.cycle + 1)} · page ${pg} of ${total}${pending} · v${SCRIPT_VERSION}`) + (hwLine ? '<br>&#128065; ' + esc(hwLine) : '') + '<br>&#128225; ' + esc(apiLine()) +
@@ -3116,7 +3114,7 @@ guard('Hospital', function () {
     const now = Date.now();
     let changed = false;
     // Exact release times read by the out-alert watch
-    try { const snW = JSON.parse(lsGet('cp_hw_seen') || '{}'); for (const id in snW) { const pl = state.players[id], w = snW[id]; if (pl && w.until && w.state === 'Hospital' && w.t > (pl.seenAt || 0) - 600000 && pl.outAt !== w.until * 1000 && (!pl.outAt || Math.abs(pl.outAt - w.until * 1000) < 6 * 3600e3)) { if (rehospRemove() && pl.outAt && w.until * 1000 > pl.outAt + 120000) { removeRehosp(id, now); changed = true; continue; } pl.outAt = w.until * 1000; pl.outExact = true; changed = true; } } } catch {}
+    try { const snW = JSON.parse(lsGet('cp_hw_seen') || '{}'); for (const id in snW) { const pl = state.players[id], w = snW[id]; if (pl && w.until && w.state === 'Hospital' && w.t > (pl.seenAt || 0) - 600000 && pl.outAt !== w.until * 1000 && (!pl.outAt || Math.abs(pl.outAt - w.until * 1000) < 6 * 3600e3)) { if (rehospRemove() && pl.outAt && w.t > (pl.seenAt || 0) && w.until * 1000 > pl.outAt + 120000) { removeRehosp(id, now); changed = true; continue; } pl.outAt = w.until * 1000; pl.outExact = true; changed = true; } } } catch {}
     // Out early (seen by the out-alert watch): show OUT now
     try { const outsW = JSON.parse(lsGet('cp_hw_out') || '{}'); for (const id in outsW) { const pl = state.players[id], ot = outsW[id] && (outsW[id].t || outsW[id]); if (pl && ot > (pl.seenAt || 0) && (!pl.outAt || pl.outAt > ot)) { pl.outAt = ot; changed = true; } } } catch {}
     for (const id in state.players) {
